@@ -1,0 +1,474 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Copyright (C) 2026 simonn22
+ */
+/*
+ * desktop2pad: manda video al GamePad con libwupstream y publica lo que el GamePad
+ * envia (botones, sticks, tactil, giroscopio) como mando virtual, pantalla tactil
+ * virtual y servidor DSU.
+ *
+ * Video:
+ *   (por defecto)        lee frames RGBA 854x480 por stdin
+ *   --no-video           modo solo mando: no lee stdin y muestra una imagen fija
+ *   --image FILE         imagen fija para --no-video: RGBA crudo 854x480 (si no, una por defecto)
+ * Audio:
+ *   --audio-fd N         lee PCM S16LE estereo a 48 kHz del descriptor N y lo manda al GamePad
+ *                        (800,8 muestras por frame de video); sin esta opcion no se manda audio
+ *   --debug-audio        cada 5 s imprime en stderr cuanto audio se envio / se recorto / faltó
+ * Conexion:
+ *   --no-reconnect       si se pierde el GamePad (o no aparece en 30 s), terminar; por defecto
+ *                        se sigue buscando y se reconecta solo, conservando mando/tactil virtuales
+ * Pantalla:
+ *   --screen-off         apaga la luz de la pantalla del GamePad en modo solo mando (--no-video);
+ *                        se enciende sola al cerrar el programa
+ * Controles de escritorio (ver desktop.h):
+ *   --desktop-controls   una tecla del pad hace de modificador: volumen, lanzador, multimedia...
+ *   --desktop-key K      tv (por defecto) o home
+ * Entradas:
+ *   --no-input           solo video, sin dispositivos virtuales
+ *   --no-touch           no crear la pantalla tactil virtual
+ *   --abxy-letters       A/B/X/Y segun las letras impresas (por defecto: posiciones Xbox)
+ *   --stick-deadzone D   zona muerta radial de los sticks de 0.0 a 0.9 (por defecto 0.08)
+ *   --touch-info RUTA    escribe ahi el "eventN" del tactil virtual
+ * Giroscopio:
+ *   --gyro-scale N       unidades crudas por grado/segundo (por defecto 131)
+ *   --gyro-deadzone D    zona muerta en grados/segundo (por defecto 0.8)
+ *   --axis-map XYZ       de que eje del pad sale cada giro (pitch, yaw, roll); por defecto "xyz"
+ *   --accel-map XYZ      lo mismo para el acelerometro (ejes x, y, z); por defecto, el de --axis-map.
+ *                        El acelerometro y el giroscopio del pad no tienen por que compartir orden de
+ *                        ejes: si arreglas el giro con --axis-map y la gravedad sale torcida, usa esto
+ *   --gyro-flip XYZ      invierte esos ejes (ya reasignados) del giroscopio, p. ej. "xz"
+ *   --accel-flip XYZ     lo mismo para el acelerometro
+ * Diagnostico:
+ *   --telemetry          imprime en stdout una linea "T ..." por frame (la usa la GUI)
+ *   --rumble-test        al conectar, hace vibrar el GamePad 3 veces (prueba del motor)
+ *   --debug-input        imprime los campos de entrada ~5 veces por segundo en stderr
+ *   --gyro-test          imprime los grados girados (A pone a cero) para afinar la escala
+ *
+ * GPL-3.0-or-later (enlaza libwupstream, que incluye x264).
+ */
+#include <math.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "padmap.h"
+#include "audiopipe.h"
+#include "desktop.h"
+
+#define W 854
+#define H 480
+#define FRAME_BYTES ((size_t)W * H * 4)
+
+static uint8_t *ready;
+static int have_frame = 0;
+static volatile int eof = 0;
+static volatile sig_atomic_t stop = 0;
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void on_signal(int sig) { (void)sig; stop = 1; }
+
+typedef struct { wupstream *pad; int backlight; int off; } dctx_t;   /* level: ultimo brillo 1..6; off: apagada por nosotros */
+static void desk_key(void *c, int k) { (void)c; inputs_key_tap(k); }
+static void desk_bl(void *c, int delta)
+{
+    dctx_t *d = c;
+    if (!d->pad) return;
+    if (delta == 0 || d->off) {              /* alternar; o, con la pantalla apagada, cualquier brillo la enciende */
+        d->off = (delta == 0) ? !d->off : 0;
+        wupstream_backlight(d->pad, d->off ? 0 : d->backlight, 0);
+        return;
+    }
+    int l = d->backlight + delta;
+    if (l < 1) l = 1;
+    if (l > 6) l = 6;
+    if (l != d->backlight) { wupstream_backlight(d->pad, l, 0); d->backlight = l; }
+}
+
+static void flip_axes(float v[3], const char *axes)
+{
+    for (; axes && *axes; axes++)
+        if (*axes >= 'x' && *axes <= 'z') v[*axes - 'x'] = -v[*axes - 'x'];
+}
+static void remap_axes(float v[3], const int map[3])
+{
+    float t[3] = { v[0], v[1], v[2] };
+    for (int i = 0; i < 3; i++) v[i] = t[map[i]];
+}
+/* Decodifica el movimiento directamente del informe crudo de 128 bytes, con los
+ * desplazamientos que usa el fork de Azahar para Barista: acelerometro en int16
+ * (z en 15, x en 17, y en 19) y giroscopio en enteros de 24 bits con signo (21, 24, 27).
+ * Solo se usa en --debug-input, para comprobar que coincide con in.accel / in.gyro. */
+static int s24le(const uint8_t *p)
+{
+    int v = p[0] | (p[1] << 8) | (p[2] << 16);
+    return (v & 0x800000) ? v - 0x1000000 : v;
+}
+static double now_s(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+/* ------------------------------------------------------- imagen fija */
+
+static void rrect(uint8_t *img, int cx, int cy, int hw, int hh, int r, const uint8_t c[3])
+{
+    for (int y = cy - hh; y <= cy + hh; y++) {
+        if (y < 0 || y >= H) continue;
+        for (int x = cx - hw; x <= cx + hw; x++) {
+            if (x < 0 || x >= W) continue;
+            int dx = abs(x - cx) - (hw - r), dy = abs(y - cy) - (hh - r);
+            if (dx < 0) dx = 0;
+            if (dy < 0) dy = 0;
+            if (dx * dx + dy * dy <= r * r) {
+                uint8_t *p = img + ((size_t)y * W + x) * 4;
+                p[0] = c[0]; p[1] = c[1]; p[2] = c[2]; p[3] = 255;
+            }
+        }
+    }
+}
+static void disc(uint8_t *img, int cx, int cy, int r, const uint8_t c[3]) { rrect(img, cx, cy, r, r, r, c); }
+
+/* Silueta de un mando sobre fondo oscuro: lo que se ve en el pad en modo solo mando */
+static void draw_default(uint8_t *img)
+{
+    static const uint8_t bg[3] = { 22, 24, 30 }, body[3] = { 58, 62, 74 }, screen[3] = { 14, 16, 20 },
+                         dark[3] = { 36, 38, 46 }, light[3] = { 150, 154, 168 };
+    for (size_t i = 0; i < (size_t)W * H; i++) {
+        img[i * 4] = bg[0]; img[i * 4 + 1] = bg[1]; img[i * 4 + 2] = bg[2]; img[i * 4 + 3] = 255;
+    }
+    rrect(img, 427, 250, 340, 190, 90, body);
+    rrect(img, 427, 235, 190, 110, 14, screen);
+    disc(img, 120, 150, 44, dark);  disc(img, 120, 150, 28, light);     /* stick izquierdo */
+    rrect(img, 120, 300, 16, 44, 4, dark); rrect(img, 120, 300, 44, 16, 4, dark);   /* cruceta */
+    disc(img, 734, 150, 44, dark);  disc(img, 734, 150, 28, light);     /* stick derecho (en el Wii U esta debajo) */
+    disc(img, 734 + 34, 300, 18, light); disc(img, 734 - 34, 300, 18, light);       /* A / Y */
+    disc(img, 734, 300 - 34, 18, light); disc(img, 734, 300 + 34, 18, light);       /* X / B */
+    disc(img, 427, 395, 9, light);                                                  /* HOME */
+}
+
+static int load_image(const char *path, uint8_t *dst)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); return -1; }
+    size_t n = fread(dst, 1, FRAME_BYTES, f);
+    fclose(f);
+    if (n != FRAME_BYTES) { fprintf(stderr, "%s: no es un RGBA crudo de 854x480 (%zu bytes)\n", path, n); return -1; }
+    return 0;
+}
+
+/* --------------------------------------------------------------- video */
+
+static int read_full(int fd, uint8_t *buf, size_t n)
+{
+    size_t got = 0;
+    while (got < n) {
+        ssize_t r = read(fd, buf + got, n - got);
+        if (r <= 0) return -1;
+        got += (size_t)r;
+    }
+    return 0;
+}
+
+static void *reader(void *arg)
+{
+    (void)arg;
+    uint8_t *back = malloc(FRAME_BYTES);
+    while (read_full(STDIN_FILENO, back, FRAME_BYTES) == 0) {
+        pthread_mutex_lock(&lock);
+        uint8_t *t = ready; ready = back; back = t;
+        have_frame = 1;
+        pthread_mutex_unlock(&lock);
+    }
+    eof = 1;
+    free(back);
+    return NULL;
+}
+
+int main(int argc, char **argv)
+{
+    int use_input = 1, use_touch = 1, letters = 0, debug = 0, gyro_test = 0, no_video = 0, telemetry = 0;
+    int rumble_test = 0, audio_fd = -1, debug_audio = 0, reconnect = 1, desktop = 0, screen_off = 0;
+    uint32_t desktop_mod = WUPSTREAM_TV;
+    const char *gyro_flip = NULL, *accel_flip = NULL, *touch_info = NULL, *image_path = NULL;
+    int axis_map[3] = { 0, 1, 2 }, accel_map[3] = { 0, 1, 2 }, have_accel_map = 0;
+    float gyro_dps_per_unit = GYRO_TO_DPS, gyro_deadzone = 0.8f, stick_deadzone = 0.08f;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--no-input")) use_input = 0;
+        else if (!strcmp(argv[i], "--no-touch")) use_touch = 0;
+        else if (!strcmp(argv[i], "--no-video")) no_video = 1;
+        else if (!strcmp(argv[i], "--telemetry")) telemetry = 1;
+        else if (!strcmp(argv[i], "--abxy-letters")) letters = 1;
+        else if (!strcmp(argv[i], "--debug-input")) debug = 1;
+        else if (!strcmp(argv[i], "--gyro-test")) gyro_test = 1;
+        else if (!strcmp(argv[i], "--rumble-test")) rumble_test = 1;
+        else if (!strcmp(argv[i], "--no-reconnect")) reconnect = 0;
+        else if (!strcmp(argv[i], "--desktop-controls")) desktop = 1;
+        else if (!strcmp(argv[i], "--screen-off")) screen_off = 1;
+        else if (!strcmp(argv[i], "--desktop-key") && i + 1 < argc) {
+            const char *k = argv[++i];
+            if (!strcmp(k, "tv")) desktop_mod = WUPSTREAM_TV;
+            else if (!strcmp(k, "home")) desktop_mod = WUPSTREAM_HOME;
+            else { fprintf(stderr, "--desktop-key espera tv o home\n"); return 2; }
+        }
+        else if (!strcmp(argv[i], "--debug-audio")) debug_audio = 1;
+        else if (!strcmp(argv[i], "--audio-fd") && i + 1 < argc) audio_fd = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--image") && i + 1 < argc) image_path = argv[++i];
+        else if (!strcmp(argv[i], "--gyro-scale") && i + 1 < argc) {
+            float n = (float)atof(argv[++i]);
+            if (n > 1.0f) gyro_dps_per_unit = 1.0f / n;
+        }
+        else if (!strcmp(argv[i], "--gyro-deadzone") && i + 1 < argc) gyro_deadzone = (float)atof(argv[++i]);
+        else if (!strcmp(argv[i], "--stick-deadzone") && i + 1 < argc) {
+            stick_deadzone = (float)atof(argv[++i]);
+            if (stick_deadzone < 0.0f) stick_deadzone = 0.0f;
+            if (stick_deadzone > 0.9f) stick_deadzone = 0.9f;
+        }
+        else if (!strcmp(argv[i], "--accel-map") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strlen(m) == 3 && strchr("xyz", m[0]) && strchr("xyz", m[1]) && strchr("xyz", m[2])) {
+                for (int k = 0; k < 3; k++) accel_map[k] = m[k] - 'x';
+                have_accel_map = 1;
+            } else { fprintf(stderr, "--accel-map espera tres letras entre x, y, z (p. ej. xyz)\n"); return 2; }
+        }
+        else if (!strcmp(argv[i], "--axis-map") && i + 1 < argc) {
+            const char *m = argv[++i];
+            if (strlen(m) == 3 && strchr("xyz", m[0]) && strchr("xyz", m[1]) && strchr("xyz", m[2]))
+                for (int k = 0; k < 3; k++) axis_map[k] = m[k] - 'x';
+            else { fprintf(stderr, "--axis-map espera tres letras entre x, y, z (p. ej. xyz)\n"); return 2; }
+        }
+        else if (!strcmp(argv[i], "--gyro-flip") && i + 1 < argc) gyro_flip = argv[++i];
+        else if (!strcmp(argv[i], "--accel-flip") && i + 1 < argc) accel_flip = argv[++i];
+        else if (!strcmp(argv[i], "--touch-info") && i + 1 < argc) touch_info = argv[++i];
+        else { fprintf(stderr, "Opcion desconocida: %s\n", argv[i]); return 2; }
+    }
+
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+
+    ready = calloc(1, FRAME_BYTES);
+    uint8_t *out = calloc(1, FRAME_BYTES);
+
+    if (no_video) {
+        if (!image_path || load_image(image_path, out) != 0) draw_default(out);
+    }
+
+    pthread_t th;
+    if (!no_video) pthread_create(&th, NULL, reader, NULL);   /* consume stdin aunque no haya pad */
+
+    audio_t aud;
+    int use_audio = 0;
+    if (audio_fd >= 0) {
+        if (audio_start(&aud, audio_fd) == 0) { use_audio = 1; printf("S audio on\n"); }
+        else fprintf(stderr, "No pude arrancar el hilo de audio; sigo sin sonido.\n");
+    }
+    double audio_report = now_s();
+
+    desk_t desk;
+    dctx_t dctx = { NULL, 3, 0 };
+    if (screen_off && !no_video) {
+        fprintf(stderr, "--screen-off solo tiene sentido en modo solo mando; lo ignoro.\n");
+        screen_off = 0;
+    }
+    int desk_on = 0;
+    unsigned tick = 0;
+    int sessions = 0, said_searching = 0;
+
+    while (!stop && !eof) {
+        if (!said_searching) {
+            fprintf(stderr, "Buscando un GamePad (abre WUP Stream en el Homebrew Menu)...\n");
+            printf("S searching\n");
+            said_searching = 1;
+        }
+        wupstream *pad = wupstream_open(NULL, reconnect ? 3000 : 30000);
+        if (!pad) {
+            if (!reconnect) {
+                fprintf(stderr, "No se encontro ningun GamePad en la red.\n");
+                printf("S nopad\n");
+                return 1;
+            }
+            continue;                       /* se sigue buscando; stop/eof se miran arriba */
+        }
+        said_searching = 0;
+        fprintf(stderr, sessions ? "GamePad reconectado.\n" : "GamePad conectado.\n");
+        printf("S connected\n");
+
+        if (!sessions) {                    /* los dispositivos virtuales se crean una vez y sobreviven */
+            if (use_input) {
+                inputs_init(letters, touch_info, use_touch);
+                if (desktop && inputs_enable_desktop() == 0) {
+                    desk_init(&desk, desktop_mod, desk_key, desk_bl, &dctx);
+                    desk_on = 1;
+                    fprintf(stderr, "Controles de escritorio: %s solo = lanzador; %s + PLUS/MINUS volumen, "
+                            "X silencio, A play/pausa, izq/der pista, R3 captura, arriba/abajo brillo del pad.\n",
+                            desktop_mod == WUPSTREAM_TV ? "TV" : "HOME", desktop_mod == WUPSTREAM_TV ? "TV" : "HOME");
+                }
+            } else if (desktop) {
+                fprintf(stderr, "--desktop-controls necesita los dispositivos virtuales (sin --no-input).\n");
+            }
+        }
+        sessions++;
+        dctx.pad = pad;
+        dctx.off = 0;
+        int pending_off = screen_off;       /* se apaga tras leer el brillo real del pad, para poder restaurarlo */
+
+        wupstream_input_t in;
+        /* El giroscopio tiene sesgo en reposo (~-200 en x). Se estima SOLO cuando el mando esta
+         * quieto, y "quieto" exige dos cosas:
+         *   1) las tres lecturas no se desvian mas de +-300 unidades durante una ventana de ~0,75 s
+         *   2) estan cerca del sesgo ya conocido (+-1000, ~7,6 grados/s; antes de la primera
+         *      calibracion, cerca de 0 con +-3000).
+         * Sin (2), un giro sostenido a velocidad constante pasaria por "reposo" y el sesgo se
+         * tragaria la rotacion. Si te mueves, la ventana se reinicia: da igual que cojas el mando
+         * al arrancar. Mientras esta quieto el sesgo se sigue afinando solo (deriva termica).
+         * Todo esto se reinicia en cada conexion. */
+        enum { WIN = 45, STILL_TOL = 300, NEAR_TOL = 1000, NEAR_TOL_FIRST = 3000 };
+        double win_sum[3] = { 0, 0, 0 };
+        int win_n = 0, ref[3] = { 0, 0, 0 }, calibrated = 0;
+        float bias[3] = { 0, 0, 0 };
+        double prev_t = now_s(), acc_deg[3] = { 0, 0, 0 }, acc_raw[3] = { 0, 0, 0 };
+        int last_rumble = 0;
+        unsigned long frame_no = 0;
+        pad_state_t last_st;
+        memset(&last_st, 0, sizeof last_st);
+
+        while (!eof && !stop && wupstream_input(pad, &in) == 0) {
+            double t = now_s(), dt = t - prev_t;
+            prev_t = t;
+            if (in.backlight > 0 && !dctx.off) dctx.backlight = in.backlight;
+            if (pending_off && in.backlight > 0) {
+                wupstream_backlight(pad, 0, 0);
+                dctx.off = 1; pending_off = 0;
+                fprintf(stderr, "Pantalla del GamePad apagada.\n");
+            }
+
+            int near = 1;
+            for (int i = 0; i < 3; i++) {
+                float centre = calibrated ? bias[i] : 0.0f;
+                if (fabsf(in.gyro[i] - centre) > (calibrated ? NEAR_TOL : NEAR_TOL_FIRST)) near = 0;
+            }
+            int still = near && win_n > 0;
+            for (int i = 0; i < 3; i++)
+                if (win_n > 0 && abs(in.gyro[i] - ref[i]) > STILL_TOL) still = 0;
+            if (!still) {
+                win_n = 0;
+                for (int i = 0; i < 3; i++) { win_sum[i] = 0; ref[i] = in.gyro[i]; }
+            }
+            if (near) {
+                for (int i = 0; i < 3; i++) win_sum[i] += in.gyro[i];
+                if (++win_n >= WIN) {
+                    for (int i = 0; i < 3; i++) {
+                        float avg = (float)(win_sum[i] / win_n);
+                        bias[i] = calibrated ? bias[i] + (avg - bias[i]) * 0.5f : avg;
+                        win_sum[i] = 0;
+                    }
+                    if (!calibrated) {
+                        fprintf(stderr, "Giroscopio calibrado (sesgo %.0f, %.0f, %.0f).\n", bias[0], bias[1], bias[2]);
+                        printf("S calibrated %.0f %.0f %.0f\n", bias[0], bias[1], bias[2]);
+                    }
+                    calibrated = 1;
+                    win_n = 0;
+                }
+            }
+
+            if (gyro_test && calibrated) {
+                if (in.buttons & WUPSTREAM_A) memset(acc_deg, 0, sizeof acc_deg), memset(acc_raw, 0, sizeof acc_raw);
+                for (int i = 0; i < 3; i++) {
+                    double g = in.gyro[i] - bias[i];
+                    acc_raw[i] += g * dt;
+                    acc_deg[i] += g * gyro_dps_per_unit * dt;
+                }
+                if (tick++ % 12 == 0)
+                    fprintf(stderr, "girado: x=%7.1f  y=%7.1f  z=%7.1f grados | crudo*s: %8.0f %8.0f %8.0f  (A = cero)\n",
+                            acc_deg[0], acc_deg[1], acc_deg[2], acc_raw[0], acc_raw[1], acc_raw[2]);
+            }
+            if (use_input) {
+                /* Controles de escritorio: los botones de un acorde no llegan al juego */
+                wupstream_input_t eff = in;
+                if (desk_on) eff.buttons &= ~desk_update(&desk, in.buttons, t);
+                pad_state_t st;
+                pad_from_lib(&eff, &st, bias, gyro_dps_per_unit, stick_deadzone);
+                for (int i = 0; i < 3; i++)
+                    if (!calibrated || (st.gyro[i] < gyro_deadzone && st.gyro[i] > -gyro_deadzone)) st.gyro[i] = 0;
+                remap_axes(st.gyro, axis_map);
+                remap_axes(st.accel, have_accel_map ? accel_map : axis_map);
+                flip_axes(st.gyro, gyro_flip);
+                flip_axes(st.accel, accel_flip);
+                inputs_update(&st);
+                last_st = st;
+            }
+            /* Vibracion: la piden los juegos (mando virtual) o la prueba de arranque */
+            {
+                int want = use_input ? inputs_rumble() : 0;
+                if (rumble_test) {              /* 3 pulsos de ~0,3 s separados ~0,5 s, desde el frame 30 */
+                    unsigned long f = frame_no >= 30 ? (frame_no - 30) % 48 : 99;
+                    if (frame_no < 30 + 3 * 48 && f < 18) want = 1;
+                }
+                if (want != last_rumble) { wupstream_rumble(pad, want); last_rumble = want; }
+                frame_no++;
+            }
+            if (telemetry)
+                printf("T %lld %05x %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
+                       (long long)(t * 1000.0), in.buttons, in.lx, in.ly, in.rx, in.ry,
+                       in.touched, in.tx, in.ty,
+                       in.accel[0], in.accel[1], in.accel[2], in.gyro[0], in.gyro[1], in.gyro[2],
+                       (int)lroundf(bias[0]), (int)lroundf(bias[1]), (int)lroundf(bias[2]), calibrated);
+            if (debug && !gyro_test && tick++ % 12 == 0) {   /* ~5 veces por segundo */
+                fprintf(stderr, "btn=%05x L=(%d,%d) R=(%d,%d) touch=%d(%d,%d) "
+                        "accel=(%d,%d,%d) gyro=(%d,%d,%d)\n",
+                        in.buttons, in.lx, in.ly, in.rx, in.ry, in.touched, in.tx, in.ty,
+                        in.accel[0], in.accel[1], in.accel[2], in.gyro[0], in.gyro[1], in.gyro[2]);
+                const uint8_t *r = in.report;
+                fprintf(stderr, "  informe crudo: accel(z,x,y)=(%d,%d,%d) gyro(@21,@24,@27)=(%d,%d,%d) botones(r2,r3,r80)=%02x %02x %02x\n",
+                        (int16_t)(r[15] | (r[16] << 8)), (int16_t)(r[17] | (r[18] << 8)), (int16_t)(r[19] | (r[20] << 8)),
+                        s24le(&r[21]), s24le(&r[24]), s24le(&r[27]), r[2], r[3], r[80]);
+            }
+
+            if (!no_video) {
+                pthread_mutex_lock(&lock);
+                if (have_frame) memcpy(out, ready, FRAME_BYTES);
+                pthread_mutex_unlock(&lock);
+            }
+
+            wupstream_frame(pad, out, W * 4, WUPSTREAM_RGBA);
+
+            if (use_audio) {            /* el audio sigue al video: 800,8 muestras por refresco del pad */
+                int16_t chunk[802 * 2];
+                int n = audio_next_count(&aud);
+                audio_take(&aud, chunk, n);
+                if (wupstream_audio(pad, chunk, n)) break;
+                if (debug_audio && now_s() - audio_report >= 5.0) {
+                    audio_report = now_s();
+                    fprintf(stderr, "audio: enviado=%lu recortado=%lu vaciados=%lu%s\n",
+                            aud.sent, aud.dropped, aud.underruns, aud.eof ? " (la fuente se cerro)" : "");
+                }
+            }
+        }
+
+        /* fin de la conexion: dejar todo en reposo para que no se quede nada "pulsado" */
+        dctx.pad = NULL;
+        if (last_rumble) wupstream_rumble(pad, 0);
+        if (use_input) {        /* en reposo, pero conservando la gravedad: acel (0,0,0) rompe la fusion de CEMU */
+            pad_state_t idle;
+            memset(&idle, 0, sizeof idle);
+            memcpy(idle.accel, last_st.accel, sizeof idle.accel);
+            inputs_update(&idle);
+        }
+        wupstream_close(pad);
+        if (stop || eof || !reconnect) break;
+        fprintf(stderr, "Se perdio la conexion con el GamePad; reconectando...\n");
+        printf("S lost\n");
+    }
+
+    if (use_input) inputs_close();
+    printf("S closed\n");
+    return 0;
+}

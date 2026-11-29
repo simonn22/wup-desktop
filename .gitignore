@@ -1,0 +1,17 @@
+# binario compilado (se genera con: sh build.sh)
+/desktop2pad
+
+# Python
+__pycache__/
+*.pyc
+
+# copias de seguridad y configuracion personal
+*.bak
+config.json
+wup-desktop-token-*
+
+# editores / sistema
+.vscode/
+.idea/
+*.swp
+.DS_Store

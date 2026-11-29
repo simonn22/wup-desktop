@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el codigo
+        uses: actions/checkout@v4
+
+      - name: Instalar dependencias de compilacion
+        run: sudo apt-get update && sudo apt-get install -y build-essential nasm git python3
+
+      # build.sh clona wup-stream en ../wup-stream (version fijada), compila libwupstream (con x264)
+      # y despues desktop2pad. Tarda un par de minutos por x264.
+      - name: Compilar (wup-stream + desktop2pad)
+        run: sh build.sh
+
+      - name: Pruebas (no necesitan GamePad)
+        run: sh tests/run.sh

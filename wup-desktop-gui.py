@@ -1,0 +1,669 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 simonn22
+"""
+WUP Desktop (GUI): abre y configura wup-desktop sin tocar la terminal.
+
+  Inicio       elegir modo (monitor, ventana, monitor virtual, solo mando), opciones, iniciar/detener y registro
+  Mando        monitor en vivo: sticks, tactil, botones y giroscopio
+  Giroscopio   medidor de giro, calculo de la escala, ejes y zona muerta
+
+La GUI no toca el codigo que captura/envia: lanza wup-desktop.py como proceso aparte y lee
+las lineas "T ..." (entrada del pad) y "S ..." (estado) que imprime desktop2pad.
+
+Dependencias: PySide6 (sudo dnf install python3-pyside6, o pip install --user PySide6)
+              y las del lanzador (python3-gobject, GStreamer...). Ver build.sh.
+
+GPL-3.0-or-later
+"""
+import os
+import sys
+
+from PySide6.QtCore import QPointF, QProcess, QRectF, Qt, QTimer, Signal, QObject
+from PySide6.QtGui import QColor, QPainter, QPalette, QPen
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
+    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget,
+)
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import wupcore  # noqa: E402
+
+LAUNCHER = os.path.join(HERE, "wup-desktop.py")
+# El lanzador necesita PyGObject/GStreamer del sistema: usa el python3 de /usr/bin si existe
+PYTHON = os.environ.get("WUP_PYTHON") or ("/usr/bin/python3" if os.path.exists("/usr/bin/python3")
+                                          else sys.executable)
+STICK_MAX = 1100.0
+
+
+# ------------------------------------------------------------------ backend
+
+class Backend(QObject):
+    """Ejecuta wup-desktop.py y traduce su salida en senales."""
+    log = Signal(str)
+    telemetry = Signal(dict)
+    status = Signal(list)
+    state_changed = Signal(bool)          # True = en marcha
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.proc = None
+        self.forced_gamepad = False
+        self._out = b""
+        self._err = b""
+
+    @property
+    def running(self):
+        return self.proc is not None and self.proc.state() != QProcess.ProcessState.NotRunning
+
+    def start(self, args, forced_gamepad=False):
+        if self.running:
+            return
+        self.forced_gamepad = forced_gamepad
+        self._out = self._err = b""
+        self.proc = QProcess(self)
+        self.proc.readyReadStandardOutput.connect(self._read_out)
+        self.proc.readyReadStandardError.connect(self._read_err)
+        self.proc.finished.connect(self._finished)
+        self.proc.errorOccurred.connect(self._error)
+        self.log.emit("» " + " ".join([PYTHON, LAUNCHER] + args))
+        self.proc.start(PYTHON, [LAUNCHER] + args)
+        self.state_changed.emit(True)
+
+    def stop(self):
+        if self.running:
+            self.proc.terminate()
+            QTimer.singleShot(6000, self._kill_if_alive)
+
+    def _kill_if_alive(self):
+        if self.running:
+            self.log.emit("El proceso no respondio: se fuerza el cierre.")
+            self.proc.kill()
+
+    @staticmethod
+    def _lines(buf, data):
+        buf += data
+        parts = buf.split(b"\n")
+        return parts[:-1], parts[-1]
+
+    def _read_out(self):
+        lines, self._out = self._lines(self._out, bytes(self.proc.readAllStandardOutput()))
+        for raw in lines:
+            line = raw.decode(errors="replace")
+            parsed = wupcore.parse_line(line)
+            if parsed is None:
+                self.log.emit(line)
+            elif parsed[0] == "T":
+                self.telemetry.emit(parsed[1])
+            else:
+                self.status.emit(parsed[1])
+
+    def _read_err(self):
+        lines, self._err = self._lines(self._err, bytes(self.proc.readAllStandardError()))
+        for raw in lines:
+            line = raw.decode(errors="replace")
+            if "PyGIDeprecationWarning" in line or "PyGIWarning" in line:
+                continue
+            self.log.emit(line)
+
+    def _finished(self, code, _status):
+        self.log.emit(f"Proceso terminado (codigo {code}).")
+        self.state_changed.emit(False)
+
+    def _error(self, err):
+        if err == QProcess.ProcessError.FailedToStart:
+            self.log.emit(f"No se pudo ejecutar {PYTHON}. Indica otro con WUP_PYTHON=/ruta/python3.")
+            self.state_changed.emit(False)
+
+
+# ---------------------------------------------------------------- monitor
+
+class PadView(QWidget):
+    """Dibuja el estado del mando a partir de la telemetria."""
+    ORDER = ["↑", "↓", "←", "→", "A", "B", "X", "Y", "L", "R", "ZL", "ZR", "+", "−", "HOME", "L3", "R3"]
+
+    def __init__(self):
+        super().__init__()
+        self.setMinimumSize(640, 380)
+        self.sample = None
+        self.scale = 131.0
+        self.deadzone = 0.08
+        self._mask = {name: bit for bit, name in wupcore.BUTTONS.items()}
+
+    def set_sample(self, sample, scale, deadzone=0.08):
+        self.sample = sample
+        self.scale = scale
+        self.deadzone = deadzone
+        self.update()
+
+    def _stick(self, p, cx, cy, r, x, y, label):
+        pal = self.palette()
+        p.setPen(QPen(pal.color(QPalette.ColorRole.Mid), 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), r, r)
+        if self.deadzone > 0:
+            p.setPen(QPen(pal.color(QPalette.ColorRole.Mid), 1, Qt.PenStyle.DashLine))
+            p.drawEllipse(QPointF(cx, cy), r * self.deadzone, r * self.deadzone)
+        dx = max(-1.0, min(1.0, x / STICK_MAX)) * r
+        dy = max(-1.0, min(1.0, y / STICK_MAX)) * r
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(pal.color(QPalette.ColorRole.Highlight))
+        p.drawEllipse(QPointF(cx + dx, cy - dy), 9, 9)
+        p.setPen(pal.color(QPalette.ColorRole.Text))
+        p.drawText(QRectF(cx - r, cy + r + 4, 2 * r, 18), Qt.AlignmentFlag.AlignCenter,
+                   f"{label}  ({int(x)}, {int(y)})")
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pal = self.palette()
+        w, h = self.width(), self.height()
+        s = self.sample
+        text = pal.color(QPalette.ColorRole.Text)
+        accent = pal.color(QPalette.ColorRole.Highlight)
+        mid = pal.color(QPalette.ColorRole.Mid)
+
+        if s is None:
+            p.setPen(text)
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                       "Sin datos del GamePad.\nInicia un modo (o conecta solo para calibrar).")
+            return
+
+        r = min(w, h) * 0.13
+        self._stick(p, w * 0.14, h * 0.30, r, s["lx"], s["ly"], "Izq.")
+        self._stick(p, w * 0.86, h * 0.30, r, s["rx"], s["ry"], "Der.")
+
+        # pantalla tactil 854x480
+        tw = w * 0.42
+        th = tw * 480.0 / 854.0
+        tx0, ty0 = (w - tw) / 2, h * 0.06
+        p.setPen(QPen(mid, 2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(tx0, ty0, tw, th), 8, 8)
+        if s["touched"]:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(accent)
+            p.drawEllipse(QPointF(tx0 + s["tx"] / 853.0 * tw, ty0 + s["ty"] / 479.0 * th), 8, 8)
+        p.setPen(text)
+        p.drawText(QRectF(tx0, ty0 + th + 2, tw, 18), Qt.AlignmentFlag.AlignCenter,
+                   f"Táctil: ({s['tx']}, {s['ty']})" if s["touched"] else "Táctil: —")
+
+        # botones
+        bw, bh = 52, 28
+        per_row = max(1, int((w - 20) // (bw + 6)))
+        y0 = h * 0.60
+        for i, name in enumerate(self.ORDER):
+            col, row = i % per_row, i // per_row
+            rect = QRectF(10 + col * (bw + 6), y0 + row * (bh + 6), bw, bh)
+            on = bool(s["buttons"] & self._mask[name])
+            p.setPen(QPen(mid, 1))
+            p.setBrush(accent if on else Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect, 6, 6)
+            p.setPen(pal.color(QPalette.ColorRole.HighlightedText) if on else text)
+            p.drawText(rect, Qt.AlignmentFlag.AlignCenter, name)
+
+        # giroscopio: (gyro - sesgo) en grados/segundo, +-360
+        gy0 = h * 0.60 + 3 * (bh + 6) + 14
+        p.setPen(text)
+        p.drawText(QRectF(10, gy0 - 20, w - 20, 18), Qt.AlignmentFlag.AlignLeft,
+                   "Giroscopio (°/s con la escala actual)  |  Acelerómetro (g): "
+                   + "  ".join(f"{a / 8200.0:+.2f}" for a in s["accel"]))
+        bar_w = w - 120
+        for i, ax in enumerate("XYZ"):
+            dps = (s["gyro"][i] - s["bias"][i]) / self.scale if s["calibrated"] else 0.0
+            y = gy0 + i * 20
+            p.setPen(text)
+            p.drawText(QRectF(10, y, 20, 16), Qt.AlignmentFlag.AlignCenter, ax)
+            p.setPen(QPen(mid, 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(QRectF(36, y + 2, bar_w, 12))
+            frac = max(-1.0, min(1.0, dps / 360.0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(accent)
+            cx = 36 + bar_w / 2
+            p.drawRect(QRectF(min(cx, cx + frac * bar_w / 2), y + 3, abs(frac) * bar_w / 2, 10))
+            p.setPen(text)
+            p.drawText(QRectF(40 + bar_w, y, 70, 16), Qt.AlignmentFlag.AlignLeft, f"{dps:+7.1f}")
+
+
+# ------------------------------------------------------------------ pestanas
+
+class HomeTab(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        cfg = win.cfg
+        lay = QVBoxLayout(self)
+
+        box = QGroupBox("Qué mostrar en el GamePad")
+        bl = QVBoxLayout(box)
+        self.modes = {}
+        for key, label in wupcore.MODES.items():
+            rb = QRadioButton(label)
+            rb.setChecked(cfg.mode == key)
+            self.modes[key] = rb
+            bl.addWidget(rb)
+        self.remember_source = QCheckBox("Recordar el monitor elegido anteriormente")
+        self.remember_source.setChecked(cfg.remember_source)
+        bl.addWidget(self.remember_source)
+        lay.addWidget(box)
+
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Imagen para «solo mando»:"))
+        self.image = QLineEdit(cfg.image)
+        self.image.setPlaceholderText("(imagen por defecto: silueta de un mando)")
+        self.browse = QPushButton("Elegir…")
+        self.browse.clicked.connect(self._pick_image)
+        self.clear = QPushButton("Quitar")
+        self.clear.clicked.connect(lambda: self.image.setText(""))
+        for wdg in (self.image, self.browse, self.clear):
+            row.addWidget(wdg)
+        lay.addLayout(row)
+        self.screen_off = QCheckBox("Apagar la pantalla del GamePad en «solo mando» "
+                                    "(se enciende al cerrar; con los controles de escritorio, modificador + ZL la alterna)")
+        self.screen_off.setChecked(cfg.screen_off)
+        lay.addWidget(self.screen_off)
+
+        snd = QGroupBox("Audio")
+        sl = QVBoxLayout(snd)
+        self.audio = QCheckBox("Enviar el audio del PC al GamePad (la salida predeterminada)")
+        self.audio.setChecked(cfg.audio)
+        sl.addWidget(self.audio)
+        self.audio_sink = QCheckBox("Usar una salida virtual «WUP GamePad» (el PC deja de sonar para las "
+                                    "aplicaciones que mandes a ella desde el mezclador)")
+        self.audio_sink.setChecked(cfg.audio_sink)
+        sl.addWidget(self.audio_sink)
+        self.audio_sink_default = QCheckBox("Ponerla como salida predeterminada mientras dure la sesión")
+        self.audio_sink_default.setChecked(cfg.audio_sink_default)
+        sl.addWidget(self.audio_sink_default)
+        arow = QHBoxLayout()
+        arow.addWidget(QLabel("Fuente concreta:"))
+        self.audio_device = QLineEdit(cfg.audio_device)
+        self.audio_device.setPlaceholderText("(vacío = la salida predeterminada; ver «pactl list short sources»)")
+        arow.addWidget(self.audio_device, 1)
+        sl.addLayout(arow)
+        lay.addWidget(snd)
+
+        opts = QGroupBox("Entradas")
+        ol = QVBoxLayout(opts)
+        self.use_input = QCheckBox("Crear mando virtual, giroscopio (servidor DSU) y táctil")
+        self.use_input.setChecked(cfg.input)
+        self.use_touch = QCheckBox("Usar el táctil del GamePad como pantalla táctil del escritorio")
+        self.use_touch.setChecked(cfg.touch)
+        self.rumble = QCheckBox("Probar la vibración: el GamePad vibra 3 veces al conectar")
+        self.rumble.setChecked(cfg.rumble_test)
+        self.reconnect = QCheckBox("Reconectar solo si se pierde el GamePad")
+        self.reconnect.setChecked(cfg.reconnect)
+        self.desktop = QCheckBox("Controles de escritorio con una tecla modificadora del GamePad")
+        self.desktop.setToolTip("Modificador solo: lanzador. + PLUS/MINUS volumen, X silencio, A play/pausa, "
+                                "izquierda/derecha pista, R3 captura, arriba/abajo brillo del GamePad.")
+        self.desktop.setChecked(cfg.desktop_controls)
+        self.desktop_key = QComboBox()
+        self.desktop_key.addItems(["TV (recomendado: ningún juego la usa)", "HOME (deja de llegar a los juegos)"])
+        self.desktop_key.setCurrentIndex(1 if cfg.desktop_key == "home" else 0)
+        ol.addWidget(self.use_input)
+        ol.addWidget(self.use_touch)
+        ol.addWidget(self.reconnect)
+        ol.addWidget(self.desktop)
+        krow = QHBoxLayout()
+        krow.addSpacing(24)
+        krow.addWidget(QLabel("Tecla modificadora:"))
+        krow.addWidget(self.desktop_key, 1)
+        ol.addLayout(krow)
+        ol.addWidget(self.rumble)
+        form = QFormLayout()
+        self.abxy = QComboBox()
+        self.abxy.addItems(["Posiciones de un mando Xbox (recomendado)", "Letras impresas del GamePad"])
+        self.abxy.setCurrentIndex(1 if cfg.abxy_letters else 0)
+        form.addRow("Botones A/B/X/Y:", self.abxy)
+        self.stick_deadzone = QDoubleSpinBox()
+        self.stick_deadzone.setRange(0, 40)
+        self.stick_deadzone.setDecimals(0)
+        self.stick_deadzone.setSingleStep(1)
+        self.stick_deadzone.setSuffix(" %")
+        self.stick_deadzone.setValue(cfg.stick_deadzone * 100.0)
+        form.addRow("Zona muerta sticks:", self.stick_deadzone)
+        ol.addLayout(form)
+        lay.addWidget(opts)
+
+        bar = QHBoxLayout()
+        self.start_btn = QPushButton("Iniciar")
+        self.start_btn.clicked.connect(win.start_clicked)
+        self.stop_btn = QPushButton("Detener")
+        self.stop_btn.clicked.connect(win.backend.stop)
+        self.stop_btn.setEnabled(False)
+        self.status = QLabel("Detenido")
+        bar.addWidget(self.start_btn)
+        bar.addWidget(self.stop_btn)
+        bar.addWidget(self.status, 1)
+        lay.addLayout(bar)
+
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumBlockCount(1000)
+        lay.addWidget(self.log, 1)
+        for rb in self.modes.values():
+            rb.toggled.connect(self._update_enabled)
+        for cb in (self.audio, self.audio_sink, self.use_input, self.desktop, self.screen_off):
+            cb.toggled.connect(self._update_enabled)
+        self._update_enabled()
+
+    def _update_enabled(self, *_):
+        gp = self.modes["gamepad"].isChecked()
+        win_mode = self.modes["window"].isChecked()
+        self.screen_off.setEnabled(gp)
+        for wdg in (self.image, self.browse, self.clear):
+            wdg.setEnabled(gp and not self.screen_off.isChecked())
+        self.audio.setEnabled(not gp)
+        self.audio_sink.setEnabled(not gp and self.audio.isChecked())
+        self.audio_sink_default.setEnabled(not gp and self.audio.isChecked() and self.audio_sink.isChecked())
+        self.audio_device.setEnabled(not gp and self.audio.isChecked() and not self.audio_sink.isChecked())
+        self.desktop.setEnabled(self.use_input.isChecked())
+        self.desktop_key.setEnabled(self.use_input.isChecked() and self.desktop.isChecked())
+        if win_mode:
+            self.use_touch.setChecked(False)
+        self.use_touch.setEnabled(not (gp or win_mode))
+        self.remember_source.setEnabled(not (gp or win_mode))
+
+    def _pick_image(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Imagen para el GamePad", "",
+            "Imágenes (*.png *.jpg *.jpeg *.bmp *.webp *.rgba);;Todos los archivos (*)")
+        if path:
+            self.image.setText(path)
+
+    def collect(self):
+        cfg = self.win.cfg
+        cfg.mode = next(k for k, rb in self.modes.items() if rb.isChecked())
+        cfg.remember_source = self.remember_source.isChecked()
+        cfg.image = self.image.text().strip()
+        cfg.input = self.use_input.isChecked()
+        cfg.screen_off = self.screen_off.isChecked()
+        cfg.reconnect = self.reconnect.isChecked()
+        cfg.desktop_controls = self.desktop.isChecked()
+        cfg.desktop_key = "home" if self.desktop_key.currentIndex() == 1 else "tv"
+        cfg.touch = self.use_touch.isChecked()
+        cfg.rumble_test = self.rumble.isChecked()
+        cfg.audio = self.audio.isChecked()
+        cfg.audio_sink = self.audio_sink.isChecked()
+        cfg.audio_sink_default = self.audio_sink_default.isChecked()
+        cfg.audio_device = self.audio_device.text().strip()
+        cfg.abxy_letters = self.abxy.currentIndex() == 1
+        cfg.stick_deadzone = self.stick_deadzone.value() / 100.0
+
+    def append_log(self, text):
+        self.log.appendPlainText(text)
+
+    def set_running(self, running):
+        self.start_btn.setEnabled(not running)
+        self.stop_btn.setEnabled(running)
+
+
+class GyroTab(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        cfg = win.cfg
+        self.meter = wupcore.GyroMeter()
+        self.sample = None
+        lay = QVBoxLayout(self)
+
+        intro = QLabel(
+            "<b>Cómo calibrar</b><br>"
+            "1) Deja el mando quieto un momento: el sesgo se mide solo (abajo verás «calibrado»).<br>"
+            "2) Pulsa «Poner a cero» y gira el mando <b>una vuelta completa (360°)</b> sobre un solo "
+            "eje, con calma. Pulsa «Calcular escala».<br>"
+            "3) Comprueba: gira 90° y mira que marque ≈ 90°. Si en el emulador se mueve al revés, "
+            "invierte ese eje. Guarda y aplica.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+
+        top = QHBoxLayout()
+        self.connect_btn = QPushButton("Conectar el GamePad solo para calibrar")
+        self.connect_btn.clicked.connect(win.ensure_backend)
+        self.bias_lbl = QLabel("Sesgo: sin datos")
+        top.addWidget(self.connect_btn)
+        top.addWidget(self.bias_lbl, 1)
+        lay.addLayout(top)
+
+        meter = QGroupBox("Medidor de giro")
+        g = QGridLayout(meter)
+        self.deg_lbl, self.raw_lbl = {}, {}
+        for i, ax in enumerate("xyz"):
+            g.addWidget(QLabel(f"Eje {ax.upper()}"), i, 0)
+            self.deg_lbl[ax] = QLabel("0.0 °")
+            self.raw_lbl[ax] = QLabel("0")
+            g.addWidget(self.deg_lbl[ax], i, 1)
+            g.addWidget(self.raw_lbl[ax], i, 2)
+        g.addWidget(QLabel("<i>(grados con la escala actual · unidades crudas×s)</i>"), 3, 0, 1, 3)
+        self.real_deg = QDoubleSpinBox()
+        self.real_deg.setRange(1, 3600)
+        self.real_deg.setValue(360)
+        self.real_deg.setSuffix(" °")
+        zero = QPushButton("Poner a cero")
+        zero.clicked.connect(self.meter.reset)
+        calc = QPushButton("Calcular escala")
+        calc.clicked.connect(self._calc)
+        g.addWidget(QLabel("Giro real que hiciste:"), 4, 0)
+        g.addWidget(self.real_deg, 4, 1)
+        g.addWidget(zero, 5, 0)
+        g.addWidget(calc, 5, 1, 1, 2)
+        self.result = QLabel("")
+        self.result.setWordWrap(True)
+        g.addWidget(self.result, 6, 0, 1, 3)
+        lay.addWidget(meter)
+
+        sett = QGroupBox("Ajustes")
+        f = QFormLayout(sett)
+        self.scale = QDoubleSpinBox()
+        self.scale.setRange(10, 2000)
+        self.scale.setDecimals(1)
+        self.scale.setValue(cfg.gyro_scale)
+        self.scale.setSuffix("  unidades por °/s")
+        f.addRow("Escala:", self.scale)
+        self.dead = QDoubleSpinBox()
+        self.dead.setRange(0, 10)
+        self.dead.setSingleStep(0.1)
+        self.dead.setValue(cfg.gyro_deadzone)
+        self.dead.setSuffix(" °/s")
+        f.addRow("Zona muerta:", self.dead)
+
+        maprow = QHBoxLayout()
+        self.map_boxes = []
+        for i, name in enumerate(("pitch", "yaw", "roll")):
+            cb = QComboBox()
+            cb.addItems(["x", "y", "z"])
+            cb.setCurrentText(cfg.axis_map[i] if len(cfg.axis_map) == 3 else "xyz"[i])
+            self.map_boxes.append(cb)
+            maprow.addWidget(QLabel(f"{name} ←"))
+            maprow.addWidget(cb)
+        f.addRow("Eje del pad para cada giro:", maprow)
+
+        self.accel_same = QCheckBox("El acelerómetro usa el mismo mapa que el giroscopio")
+        self.accel_same.setToolTip("Desmárcalo si arreglaste el giro permutando ejes y la gravedad sale torcida "
+                                   "(p. ej. CEMU cree que miras al suelo): el acelerómetro del pad puede tener "
+                                   "otro orden de ejes. wup-motion-check.py calcula este mapa.")
+        self.accel_same.setChecked(len(cfg.accel_map) != 3)
+        f.addRow(self.accel_same)
+        amaprow = QHBoxLayout()
+        self.accel_boxes = []
+        for i, name in enumerate(("x", "y", "z")):
+            cb = QComboBox()
+            cb.addItems(["x", "y", "z"])
+            cb.setCurrentText(cfg.accel_map[i] if len(cfg.accel_map) == 3 else "xyz"[i])
+            self.accel_boxes.append(cb)
+            amaprow.addWidget(QLabel(f"acel {name} ←"))
+            amaprow.addWidget(cb)
+        f.addRow("Eje del pad para cada eje del acelerómetro:", amaprow)
+        self.accel_same.toggled.connect(self._accel_map_enabled)
+        self._accel_map_enabled()
+
+        self.gflip = {ax: QCheckBox(ax.upper()) for ax in "xyz"}
+        self.aflip = {ax: QCheckBox(ax.upper()) for ax in "xyz"}
+        for ax in "xyz":
+            self.gflip[ax].setChecked(ax in cfg.gyro_flip)
+            self.aflip[ax].setChecked(ax in cfg.accel_flip)
+        grow, arow = QHBoxLayout(), QHBoxLayout()
+        for ax in "xyz":
+            grow.addWidget(self.gflip[ax])
+            arow.addWidget(self.aflip[ax])
+        f.addRow("Invertir giroscopio:", grow)
+        f.addRow("Invertir acelerómetro:", arow)
+        apply_btn = QPushButton("Guardar y aplicar")
+        apply_btn.clicked.connect(self.apply)
+        f.addRow(apply_btn)
+        lay.addWidget(sett)
+        lay.addStretch(1)
+
+    def on_sample(self, s):
+        self.sample = s
+        self.meter.feed(s)
+        degrees = self.meter.degrees(self.scale.value())
+        for i, ax in enumerate("xyz"):
+            self.deg_lbl[ax].setText(f"{degrees[i]:8.1f} °")
+            self.raw_lbl[ax].setText(f"{self.meter.raw_seconds[i]:10.0f}")
+        if s["calibrated"]:
+            b = s["bias"]
+            self.bias_lbl.setText(f"Sesgo: calibrado ({b[0]}, {b[1]}, {b[2]})")
+        else:
+            self.bias_lbl.setText("Sesgo: esperando a que el mando esté quieto…")
+
+    def _calc(self):
+        sc = self.meter.scale_for(self.real_deg.value())
+        if sc is None:
+            self.result.setText("Aún no hay giro medido: pulsa «Poner a cero» y gira el mando.")
+            return
+        axis = "xyz"[self.meter.dominant_axis()]
+        self.scale.setValue(max(10.0, min(2000.0, sc)))
+        msg = f"Escala medida: {sc:.1f} unidades por °/s (eje dominante {axis.upper()})."
+        if self.meter.leakage() > 0.35:
+            msg += " Aviso: hubo mucho giro en otros ejes; repite girando sobre un solo eje."
+        self.result.setText(msg + " Pulsa «Guardar y aplicar».")
+
+    def _accel_map_enabled(self):
+        for cb in self.accel_boxes:
+            cb.setEnabled(not self.accel_same.isChecked())
+
+    def apply(self):
+        amap = "".join(cb.currentText() for cb in self.map_boxes)
+        acmap = "" if self.accel_same.isChecked() else "".join(cb.currentText() for cb in self.accel_boxes)
+        if acmap and len(set(acmap)) != 3:
+            QMessageBox.warning(self, "Ejes repetidos",
+                                "Cada eje del acelerómetro debe salir de un eje distinto del pad.")
+            return
+        if len(set(amap)) != 3:
+            QMessageBox.warning(self, "Ejes repetidos",
+                                "Cada giro (pitch, yaw, roll) debe salir de un eje distinto del pad.")
+            return
+        cfg = self.win.cfg
+        cfg.gyro_scale = self.scale.value()
+        cfg.gyro_deadzone = self.dead.value()
+        cfg.axis_map = amap
+        cfg.accel_map = acmap
+        cfg.gyro_flip = "".join(ax for ax in "xyz" if self.gflip[ax].isChecked())
+        cfg.accel_flip = "".join(ax for ax in "xyz" if self.aflip[ax].isChecked())
+        cfg.save()
+        self.result.setText("Guardado.")
+        self.win.restart_if_running()
+
+
+# ------------------------------------------------------------- ventana
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("WUP Desktop")
+        self.resize(900, 700)
+        self.cfg = wupcore.Config.load()
+        self.backend = Backend(self)
+        self._restart_forced = None
+
+        self.home = HomeTab(self)
+        self.pad_view = PadView()
+        self.gyro = GyroTab(self)
+        tabs = QTabWidget()
+        tabs.addTab(self.home, "Inicio")
+        tabs.addTab(self.pad_view, "Mando")
+        tabs.addTab(self.gyro, "Giroscopio")
+        self.setCentralWidget(tabs)
+
+        self.backend.log.connect(self.home.append_log)
+        self.backend.telemetry.connect(self._on_sample)
+        self.backend.status.connect(self._on_status)
+        self.backend.state_changed.connect(self._on_state)
+
+    # -- control del backend
+    def start_clicked(self):
+        self.home.collect()
+        self.cfg.save()
+        self.backend.start(wupcore.build_args(self.cfg), False)
+
+    def ensure_backend(self):
+        """Para calibrar hace falta el pad conectado: si no hay nada en marcha, solo mando."""
+        if not self.backend.running:
+            self.home.collect()
+            self.backend.start(wupcore.build_args(self.cfg, force_gamepad=True), True)
+
+    def restart_if_running(self):
+        if not self.backend.running:
+            return
+        ask = QMessageBox.question(
+            self, "Reiniciar", "Para aplicar los cambios hay que reiniciar la conexión. ¿Reiniciar ahora?")
+        if ask == QMessageBox.StandardButton.Yes:
+            self._restart_forced = self.backend.forced_gamepad
+            self.backend.stop()
+
+    # -- senales del backend
+    def _on_sample(self, s):
+        self.pad_view.set_sample(s, self.cfg.gyro_scale, self.cfg.stick_deadzone)
+        self.gyro.on_sample(s)
+
+    def _on_status(self, words):
+        text = {
+            "connected": "Conectado al GamePad",
+            "calibrated": "Conectado · giroscopio calibrado",
+            "searching": "Buscando el GamePad… (abre WUP Stream en el Homebrew Menu)",
+            "lost": "Conexión perdida · reconectando…",
+            "nopad": "No se encontró ningún GamePad (¿WUP Stream abierto, misma red?)",
+            "closed": "Desconectado",
+        }.get(words[0] if words else "", " ".join(words))
+        self.home.status.setText(text)
+        if words and words[0] in ("lost", "searching"):      # sin pad no hay lectura que dibujar
+            self.pad_view.sample = None
+            self.pad_view.update()
+
+    def _on_state(self, running):
+        self.home.set_running(running)
+        if running:
+            self.home.status.setText("Buscando el GamePad…")
+        else:
+            self.pad_view.sample = None
+            self.pad_view.update()
+            if self._restart_forced is not None:
+                forced, self._restart_forced = self._restart_forced, None
+                self.home.collect()
+                QTimer.singleShot(600, lambda: self.backend.start(
+                    wupcore.build_args(self.cfg, force_gamepad=forced), forced))
+            else:
+                self.home.status.setText("Detenido")
+
+    def closeEvent(self, event):
+        self.home.collect()
+        self.cfg.save()
+        if self.backend.running:
+            self.backend.stop()
+            self.backend.proc.waitForFinished(5000)
+        super().closeEvent(event)
+
+
+def main():
+    app = QApplication(sys.argv)
+    win = MainWindow()
+    win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
