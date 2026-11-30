@@ -36,12 +36,26 @@ static int g_letters = 0;
 
 /* ---------------------------------------------------------------- uinput */
 
-static void ui_emit(int fd, int type, int code, int val)
+#define UI_BATCH_MAX 24
+
+typedef struct {
+    struct input_event ev[UI_BATCH_MAX];
+    size_t n;
+} ui_batch_t;
+
+static inline void ui_push(ui_batch_t *b, uint16_t type, uint16_t code, int32_t val)
 {
-    struct input_event e;
-    memset(&e, 0, sizeof e);
-    e.type = type; e.code = code; e.value = val;
-    if (write(fd, &e, sizeof e) < 0) { /* el dispositivo puede haber desaparecido */ }
+    if (b->n >= UI_BATCH_MAX) return;
+    struct input_event *e = &b->ev[b->n++];
+    memset(e, 0, sizeof *e);
+    e->type = type; e->code = code; e->value = val;
+}
+
+static inline void ui_flush(int fd, ui_batch_t *b)
+{
+    if (b->n == 0) return;
+    if (write(fd, b->ev, b->n * sizeof b->ev[0]) < 0) { /* el dispositivo puede haber desaparecido */ }
+    b->n = 0;
 }
 
 static void ui_abs(int fd, int code, int min, int max, int fuzz, int flat)
@@ -140,6 +154,27 @@ static int make_touch(const char *info_path)
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+static const struct { uint32_t pb; uint16_t code; } g_btn_map[2][11] = {
+    {
+        /* Ojo: en Linux un mando Xbox envia su X (izquierda) como BTN_X (= BTN_NORTH) y su Y
+         * (arriba) como BTN_Y (= BTN_WEST); los nombres NORTH/WEST NO son posicionales. */
+        { PB_A,     BTN_B },      /* A del pad esta a la derecha  -> "B" Xbox */
+        { PB_B,     BTN_A },      /* B del pad esta abajo         -> "A" Xbox */
+        { PB_X,     BTN_Y },      /* X del pad esta arriba        -> "Y" Xbox */
+        { PB_Y,     BTN_X },      /* Y del pad esta a la izquierda-> "X" Xbox */
+        { PB_L,     BTN_TL },     { PB_R,    BTN_TR },
+        { PB_MINUS, BTN_SELECT }, { PB_PLUS, BTN_START },
+        { PB_HOME,  BTN_MODE },   { PB_L3,   BTN_THUMBL }, { PB_R3, BTN_THUMBR },
+    },
+    {
+        { PB_A,     BTN_A },      { PB_B,    BTN_B },
+        { PB_X,     BTN_X },      { PB_Y,    BTN_Y },
+        { PB_L,     BTN_TL },     { PB_R,    BTN_TR },
+        { PB_MINUS, BTN_SELECT }, { PB_PLUS, BTN_START },
+        { PB_HOME,  BTN_MODE },   { PB_L3,   BTN_THUMBL }, { PB_R3, BTN_THUMBR },
+    },
+};
+
 static void emit_gamepad(const pad_state_t *s)
 {
     static pad_state_t prev;
@@ -152,21 +187,13 @@ static void emit_gamepad(const pad_state_t *s)
         have_prev = 1;
     }
 
-    const struct { uint32_t pb; int code; } btn[] = {
-        /* Ojo: en Linux un mando Xbox envia su X (izquierda) como BTN_X (= BTN_NORTH) y su Y
-         * (arriba) como BTN_Y (= BTN_WEST); los nombres NORTH/WEST NO son posicionales. */
-        { PB_A,     g_letters ? BTN_A : BTN_B },   /* A del pad esta a la derecha  -> "B" Xbox */
-        { PB_B,     g_letters ? BTN_B : BTN_A },   /* B del pad esta abajo         -> "A" Xbox */
-        { PB_X,     g_letters ? BTN_X : BTN_Y },   /* X del pad esta arriba        -> "Y" Xbox */
-        { PB_Y,     g_letters ? BTN_Y : BTN_X },   /* Y del pad esta a la izquierda-> "X" Xbox */
-        { PB_L,     BTN_TL },     { PB_R,    BTN_TR },
-        { PB_MINUS, BTN_SELECT }, { PB_PLUS, BTN_START },
-        { PB_HOME,  BTN_MODE },   { PB_L3,   BTN_THUMBL }, { PB_R3, BTN_THUMBR },
-    };
+    ui_batch_t b = { .n = 0 };
     uint32_t changed = s->btn ^ prev.btn;
-    int any = 0;
-    for (unsigned i = 0; i < sizeof btn / sizeof *btn; i++)
-        if (changed & btn[i].pb) { ui_emit(g_pad, EV_KEY, btn[i].code, !!(s->btn & btn[i].pb)); any = 1; }
+    if (changed) {
+        const typeof(g_btn_map[0][0]) *btn = g_btn_map[g_letters ? 1 : 0];
+        for (unsigned i = 0; i < 11; i++)
+            if (changed & btn[i].pb) ui_push(&b, EV_KEY, btn[i].code, !!(s->btn & btn[i].pb));
+    }
 
     int axes[8] = {
         /* Linux: arriba = negativo en ABS_Y / ABS_RY */
@@ -179,11 +206,14 @@ static void emit_gamepad(const pad_state_t *s)
         !!(s->btn & PB_RIGHT) - !!(s->btn & PB_LEFT),
         !!(s->btn & PB_DOWN)  - !!(s->btn & PB_UP),
     };
-    static const int codes[8] = { ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y };
+    static const uint16_t codes[8] = { ABS_X, ABS_Y, ABS_RX, ABS_RY, ABS_Z, ABS_RZ, ABS_HAT0X, ABS_HAT0Y };
     for (int i = 0; i < 8; i++)
-        if (axes[i] != last_abs[i]) { ui_emit(g_pad, EV_ABS, codes[i], axes[i]); last_abs[i] = axes[i]; any = 1; }
+        if (axes[i] != last_abs[i]) { ui_push(&b, EV_ABS, codes[i], axes[i]); last_abs[i] = axes[i]; }
 
-    if (any) ui_emit(g_pad, EV_SYN, SYN_REPORT, 0);
+    if (b.n) {
+        ui_push(&b, EV_SYN, SYN_REPORT, 0);
+        ui_flush(g_pad, &b);
+    }
     prev = *s;
 }
 
@@ -192,28 +222,33 @@ static void emit_touch(const pad_state_t *s)
     static int down = 0, track = 1, lx = -1, ly = -1;
     if (g_touch < 0) return;
 
+    ui_batch_t b = { .n = 0 };
     if (s->touching) {
         int x = clampi((int)(s->tx * TOUCH_RES), 0, TOUCH_RES);
         int y = clampi((int)(s->ty * TOUCH_RES), 0, TOUCH_RES);
         if (!down) {
-            ui_emit(g_touch, EV_ABS, ABS_MT_SLOT, 0);
-            ui_emit(g_touch, EV_ABS, ABS_MT_TRACKING_ID, track++ & 0xffff);
-            ui_emit(g_touch, EV_KEY, BTN_TOUCH, 1);
+            ui_push(&b, EV_ABS, ABS_MT_SLOT, 0);
+            ui_push(&b, EV_ABS, ABS_MT_TRACKING_ID, track++ & 0xffff);
+            ui_push(&b, EV_KEY, BTN_TOUCH, 1);
             down = 1; lx = ly = -1;
         }
         if (x != lx || y != ly) {
-            ui_emit(g_touch, EV_ABS, ABS_MT_POSITION_X, x);
-            ui_emit(g_touch, EV_ABS, ABS_MT_POSITION_Y, y);
-            ui_emit(g_touch, EV_ABS, ABS_X, x);
-            ui_emit(g_touch, EV_ABS, ABS_Y, y);
+            ui_push(&b, EV_ABS, ABS_MT_POSITION_X, x);
+            ui_push(&b, EV_ABS, ABS_MT_POSITION_Y, y);
+            ui_push(&b, EV_ABS, ABS_X, x);
+            ui_push(&b, EV_ABS, ABS_Y, y);
             lx = x; ly = y;
-            ui_emit(g_touch, EV_SYN, SYN_REPORT, 0);
+        }
+        if (b.n) {
+            ui_push(&b, EV_SYN, SYN_REPORT, 0);
+            ui_flush(g_touch, &b);
         }
     } else if (down) {
-        ui_emit(g_touch, EV_ABS, ABS_MT_SLOT, 0);
-        ui_emit(g_touch, EV_ABS, ABS_MT_TRACKING_ID, -1);
-        ui_emit(g_touch, EV_KEY, BTN_TOUCH, 0);
-        ui_emit(g_touch, EV_SYN, SYN_REPORT, 0);
+        ui_push(&b, EV_ABS, ABS_MT_SLOT, 0);
+        ui_push(&b, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        ui_push(&b, EV_KEY, BTN_TOUCH, 0);
+        ui_push(&b, EV_SYN, SYN_REPORT, 0);
+        ui_flush(g_touch, &b);
         down = 0;
     }
 }
@@ -231,11 +266,16 @@ typedef struct {
 } ff_state_t;
 static ff_state_t g_ff[MAX_FF];
 
-static long long mono_ms(void)
+static uint64_t mono_us(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+    return (uint64_t)t.tv_sec * 1000000ull + (uint64_t)t.tv_nsec / 1000ull;
+}
+
+static long long mono_ms(void)
+{
+    return (long long)(mono_us() / 1000ull);
 }
 
 static int ff_upload(int id, unsigned strong, unsigned weak, unsigned length_ms, unsigned delay_ms)
@@ -322,14 +362,25 @@ int inputs_rumble(void)
 #define DSU_VERSION 1001
 #define SERVER_ID 0x57555053u
 #define MAX_CLIENTS 4
+#define DSU_TIMEOUT_US 5000000ull
 
-static struct { struct sockaddr_in addr; time_t last; int used; } clients[MAX_CLIENTS];
+static struct { struct sockaddr_in addr; uint64_t last_us; int used; } clients[MAX_CLIENTS];
 static uint32_t packet_no = 0;
+static uint32_t crc_tab[256];
+
+static void crc32_init(void)
+{
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & -(c & 1));
+        crc_tab[i] = c;
+    }
+}
 
 static uint32_t crc32_(const uint8_t *d, size_t n)
 {
     uint32_t c = ~0u;
-    while (n--) { c ^= *d++; for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & -(c & 1)); }
+    while (n--) c = (c >> 8) ^ crc_tab[(c ^ *d++) & 0xFFu];
     return ~c;
 }
 static void put16(uint8_t *p, uint16_t v) { memcpy(p, &v, 2); }
@@ -370,8 +421,16 @@ static uint8_t axis8(float v)
     return (uint8_t)clampi(x, 0, 255);
 }
 
-static void dsu_send_data(const pad_state_t *s)
+static void dsu_send_data(const pad_state_t *s, uint64_t now_us)
 {
+    int active = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (!clients[i].used) continue;
+        if (now_us - clients[i].last_us > DSU_TIMEOUT_US) { clients[i].used = 0; continue; }
+        active++;
+    }
+    if (!active) return;
+
     uint8_t p[100];
     size_t o = dsu_begin(p, 0x100002);
     o = put_slot_info(p, o, 0);
@@ -403,22 +462,18 @@ static void dsu_send_data(const pad_state_t *s)
     put16(p + o, (uint16_t)clampi((int)(s->ty * 941), 0, 941));   o += 2;
     memset(p + o, 0, 6); o += 6;      /* touch 2: sin usar */
 
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    put64(p + o, (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000); o += 8;
+    put64(p + o, now_us); o += 8;
     for (int i = 0; i < 3; i++) { putf(p + o, s->accel[i]); o += 4; }
     for (int i = 0; i < 3; i++) { putf(p + o, s->gyro[i]);  o += 4; }
     dsu_finish(p, o);
 
-    time_t now = time(NULL);
     for (int i = 0; i < MAX_CLIENTS; i++) {
         if (!clients[i].used) continue;
-        if (now - clients[i].last > 5) { clients[i].used = 0; continue; }
         sendto(g_sock, p, o, 0, (struct sockaddr *)&clients[i].addr, sizeof clients[i].addr);
     }
 }
 
-static void dsu_poll(void)
+static void dsu_poll(uint64_t now_us)
 {
     uint8_t buf[256];
     struct sockaddr_in from;
@@ -453,13 +508,14 @@ static void dsu_poll(void)
                     clients[i].addr.sin_port == from.sin_port) { slot = i; break; }
                 if (!clients[i].used && slot < 0) slot = i;
             }
-            if (slot >= 0) { clients[slot].addr = from; clients[slot].last = time(NULL); clients[slot].used = 1; }
+            if (slot >= 0) { clients[slot].addr = from; clients[slot].last_us = now_us; clients[slot].used = 1; }
         }
     }
 }
 
 static int make_dsu(void)
 {
+    crc32_init();
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
     if (fd < 0) { perror("socket DSU"); return -1; }
     int one = 1;
@@ -499,8 +555,10 @@ int inputs_enable_desktop(void)
 void inputs_key_tap(int code)
 {
     if (g_kbd < 0) return;
-    ui_emit(g_kbd, EV_KEY, code, 1); ui_emit(g_kbd, EV_SYN, SYN_REPORT, 0);
-    ui_emit(g_kbd, EV_KEY, code, 0); ui_emit(g_kbd, EV_SYN, SYN_REPORT, 0);
+    ui_batch_t b = { .n = 0 };
+    ui_push(&b, EV_KEY, (uint16_t)code, 1); ui_push(&b, EV_SYN, SYN_REPORT, 0);
+    ui_push(&b, EV_KEY, (uint16_t)code, 0); ui_push(&b, EV_SYN, SYN_REPORT, 0);
+    ui_flush(g_kbd, &b);
 }
 
 /* ------------------------------------------------------------------- API */
@@ -523,7 +581,11 @@ void inputs_update(const pad_state_t *s)
 {
     emit_gamepad(s);
     emit_touch(s);
-    if (g_sock >= 0) { dsu_poll(); dsu_send_data(s); }
+    if (g_sock >= 0) {
+        uint64_t now_us = mono_us();
+        dsu_poll(now_us);
+        dsu_send_data(s, now_us);
+    }
 }
 
 void inputs_close(void)

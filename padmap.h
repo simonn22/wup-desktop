@@ -33,12 +33,13 @@
 static inline void apply_deadzone(float *x, float *y, float dz)
 {
     if (dz <= 0.0f) return;
-    float mag = hypotf(*x, *y);
-    if (mag <= dz) {
+    float mag2 = (*x) * (*x) + (*y) * (*y);
+    if (mag2 <= dz * dz) {
         *x = 0.0f;
         *y = 0.0f;
         return;
     }
+    float mag = sqrtf(mag2);
     float scaled = (mag - dz) / (1.0f - dz);
     if (scaled > 1.0f) scaled = 1.0f;
     float k = scaled / mag;

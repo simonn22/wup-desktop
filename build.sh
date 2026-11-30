@@ -24,7 +24,8 @@ fi
 HDR=$(find ../wup-stream/host -name wupstream.h | head -n1)
 [ -n "$HDR" ] || { echo "No encuentro wupstream.h en ../wup-stream/host"; exit 1; }
 
-gcc -O2 -Wall -o desktop2pad desktop2pad.c inputs.c \
+CFLAGS=${CFLAGS:--O3 -flto -Wall -Wextra}
+gcc $CFLAGS -o desktop2pad desktop2pad.c inputs.c \
     -I"$(dirname "$HDR")" \
     -L../wup-stream/build/host -lwupstream -lpthread -lm
 

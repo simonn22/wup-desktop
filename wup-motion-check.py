@@ -26,6 +26,7 @@ Uso:  1) lanza wup-desktop con "Mando virtual" activo y espera a "GamePad conect
 GPL-3.0-or-later
 """
 import argparse
+from collections import deque
 import itertools
 import json
 import math
@@ -109,7 +110,7 @@ def build_pairs(samples, pm_a):
     pairs = []
     for (t0, a0, g0), (t1, a1, g1) in zip(samples, samples[1:]):
         dt = (t1 - t0) / 1e6
-        if not (0.004 < dt < 0.08):
+        if not (0.002 < dt < 0.08):
             continue
         A0, A1 = ap(pm_a, a0), ap(pm_a, a1)
         pairs.append((dt, tuple((x + y) / 2 for x, y in zip(A0, A1)),
@@ -204,7 +205,7 @@ def wait_first(dsu, timeout=15.0):
 
 def capture_pose(dsu, prev, timeout=90.0):
     """Espera a que el GamePad cambie de postura (si hay una anterior) y quede quieto ~1,2 s."""
-    win = []
+    win = deque()
     t_end = time.time() + timeout
     moved = prev is None
     while time.time() < t_end:
@@ -218,7 +219,8 @@ def capture_pose(dsu, prev, timeout=90.0):
             else:
                 continue
         win.append((ts, a, g))
-        win = [w for w in win if ts - w[0] <= 1_200_000]
+        while win and ts - win[0][0] > 1_200_000:
+            win.popleft()
         if len(win) > 20 and win[-1][0] - win[0][0] > 1_100_000:
             sd = std([w[1] for w in win])
             gm = norm(mean([w[2] for w in win]))

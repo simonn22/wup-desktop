@@ -18,6 +18,7 @@ GPL-3.0-or-later
 """
 import os
 import sys
+import time
 
 from PySide6.QtCore import QPointF, QProcess, QRectF, Qt, QTimer, Signal, QObject
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen
@@ -43,7 +44,7 @@ STICK_MAX = 1100.0
 class Backend(QObject):
     """Ejecuta wup-desktop.py y traduce su salida en senales."""
     log = Signal(str)
-    telemetry = Signal(dict)
+    telemetry_batch = Signal(list)
     status = Signal(list)
     state_changed = Signal(bool)          # True = en marcha
 
@@ -90,15 +91,18 @@ class Backend(QObject):
 
     def _read_out(self):
         lines, self._out = self._lines(self._out, bytes(self.proc.readAllStandardOutput()))
+        samples = []
         for raw in lines:
             line = raw.decode(errors="replace")
             parsed = wupcore.parse_line(line)
             if parsed is None:
                 self.log.emit(line)
             elif parsed[0] == "T":
-                self.telemetry.emit(parsed[1])
+                samples.append(parsed[1])
             else:
                 self.status.emit(parsed[1])
+        if samples:
+            self.telemetry_batch.emit(samples)
 
     def _read_err(self):
         lines, self._err = self._lines(self._err, bytes(self.proc.readAllStandardError()))
@@ -138,20 +142,19 @@ class PadView(QWidget):
         self.deadzone = deadzone
         self.update()
 
-    def _stick(self, p, cx, cy, r, x, y, label):
-        pal = self.palette()
-        p.setPen(QPen(pal.color(QPalette.ColorRole.Mid), 2))
+    def _stick(self, p, cx, cy, r, x, y, label, pen_ring, pen_dash, accent, text):
+        p.setPen(pen_ring)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(QPointF(cx, cy), r, r)
         if self.deadzone > 0:
-            p.setPen(QPen(pal.color(QPalette.ColorRole.Mid), 1, Qt.PenStyle.DashLine))
+            p.setPen(pen_dash)
             p.drawEllipse(QPointF(cx, cy), r * self.deadzone, r * self.deadzone)
         dx = max(-1.0, min(1.0, x / STICK_MAX)) * r
         dy = max(-1.0, min(1.0, y / STICK_MAX)) * r
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(pal.color(QPalette.ColorRole.Highlight))
+        p.setBrush(accent)
         p.drawEllipse(QPointF(cx + dx, cy - dy), 9, 9)
-        p.setPen(pal.color(QPalette.ColorRole.Text))
+        p.setPen(text)
         p.drawText(QRectF(cx - r, cy + r + 4, 2 * r, 18), Qt.AlignmentFlag.AlignCenter,
                    f"{label}  ({int(x)}, {int(y)})")
 
@@ -162,6 +165,7 @@ class PadView(QWidget):
         w, h = self.width(), self.height()
         s = self.sample
         text = pal.color(QPalette.ColorRole.Text)
+        hi_text = pal.color(QPalette.ColorRole.HighlightedText)
         accent = pal.color(QPalette.ColorRole.Highlight)
         mid = pal.color(QPalette.ColorRole.Mid)
 
@@ -171,15 +175,19 @@ class PadView(QWidget):
                        "Sin datos del GamePad.\nInicia un modo (o conecta solo para calibrar).")
             return
 
+        pen_mid_1 = QPen(mid, 1)
+        pen_mid_2 = QPen(mid, 2)
+        pen_dash = QPen(mid, 1, Qt.PenStyle.DashLine)
+
         r = min(w, h) * 0.13
-        self._stick(p, w * 0.14, h * 0.30, r, s["lx"], s["ly"], "Izq.")
-        self._stick(p, w * 0.86, h * 0.30, r, s["rx"], s["ry"], "Der.")
+        self._stick(p, w * 0.14, h * 0.30, r, s["lx"], s["ly"], "Izq.", pen_mid_2, pen_dash, accent, text)
+        self._stick(p, w * 0.86, h * 0.30, r, s["rx"], s["ry"], "Der.", pen_mid_2, pen_dash, accent, text)
 
         # pantalla tactil 854x480
         tw = w * 0.42
         th = tw * 480.0 / 854.0
         tx0, ty0 = (w - tw) / 2, h * 0.06
-        p.setPen(QPen(mid, 2))
+        p.setPen(pen_mid_2)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(QRectF(tx0, ty0, tw, th), 8, 8)
         if s["touched"]:
@@ -198,10 +206,10 @@ class PadView(QWidget):
             col, row = i % per_row, i // per_row
             rect = QRectF(10 + col * (bw + 6), y0 + row * (bh + 6), bw, bh)
             on = bool(s["buttons"] & self._mask[name])
-            p.setPen(QPen(mid, 1))
+            p.setPen(pen_mid_1)
             p.setBrush(accent if on else Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(rect, 6, 6)
-            p.setPen(pal.color(QPalette.ColorRole.HighlightedText) if on else text)
+            p.setPen(hi_text if on else text)
             p.drawText(rect, Qt.AlignmentFlag.AlignCenter, name)
 
         # giroscopio: (gyro - sesgo) en grados/segundo, +-360
@@ -216,7 +224,7 @@ class PadView(QWidget):
             y = gy0 + i * 20
             p.setPen(text)
             p.drawText(QRectF(10, y, 20, 16), Qt.AlignmentFlag.AlignCenter, ax)
-            p.setPen(QPen(mid, 1))
+            p.setPen(pen_mid_1)
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRect(QRectF(36, y + 2, bar_w, 12))
             frac = max(-1.0, min(1.0, dps / 360.0))
@@ -248,6 +256,10 @@ class HomeTab(QWidget):
         self.remember_source = QCheckBox("Recordar el monitor elegido anteriormente")
         self.remember_source.setChecked(cfg.remember_source)
         bl.addWidget(self.remember_source)
+        self.hw_scale = QCheckBox("Escalado por GPU (VA-API / vapostproc, con respaldo automático a CPU)")
+        self.hw_scale.setToolTip("Reduce el uso de CPU escalando la captura en la GPU cuando el driver VA-API lo soporta.")
+        self.hw_scale.setChecked(cfg.hw_scale)
+        bl.addWidget(self.hw_scale)
         lay.addWidget(box)
 
         row = QHBoxLayout()
@@ -325,6 +337,18 @@ class HomeTab(QWidget):
         self.stick_deadzone.setSuffix(" %")
         self.stick_deadzone.setValue(cfg.stick_deadzone * 100.0)
         form.addRow("Zona muerta sticks:", self.stick_deadzone)
+        self._input_hz_values = [180, 120, 200, 60]
+        self.input_hz = QComboBox()
+        self.input_hz.addItems([
+            "180 Hz (baja latencia, recomendado)",
+            "120 Hz",
+            "200 Hz (máxima respuesta)",
+            "60 Hz (clásico)",
+        ])
+        self.input_hz.setCurrentIndex(
+            self._input_hz_values.index(cfg.input_hz) if cfg.input_hz in self._input_hz_values else 0
+        )
+        form.addRow("Frecuencia entrada / DSU:", self.input_hz)
         ol.addLayout(form)
         lay.addWidget(opts)
 
@@ -362,10 +386,12 @@ class HomeTab(QWidget):
         self.audio_device.setEnabled(not gp and self.audio.isChecked() and not self.audio_sink.isChecked())
         self.desktop.setEnabled(self.use_input.isChecked())
         self.desktop_key.setEnabled(self.use_input.isChecked() and self.desktop.isChecked())
+        self.input_hz.setEnabled(self.use_input.isChecked())
         if win_mode:
             self.use_touch.setChecked(False)
         self.use_touch.setEnabled(not (gp or win_mode))
         self.remember_source.setEnabled(not (gp or win_mode))
+        self.hw_scale.setEnabled(not gp)
 
     def _pick_image(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -378,6 +404,8 @@ class HomeTab(QWidget):
         cfg = self.win.cfg
         cfg.mode = next(k for k, rb in self.modes.items() if rb.isChecked())
         cfg.remember_source = self.remember_source.isChecked()
+        cfg.hw_scale = self.hw_scale.isChecked()
+        cfg.input_hz = self._input_hz_values[self.input_hz.currentIndex()]
         cfg.image = self.image.text().strip()
         cfg.input = self.use_input.isChecked()
         cfg.screen_off = self.screen_off.isChecked()
@@ -408,6 +436,8 @@ class GyroTab(QWidget):
         cfg = win.cfg
         self.meter = wupcore.GyroMeter()
         self.sample = None
+        self._last_ui_t = 0.0
+        self._last_bias_key = None
         lay = QVBoxLayout(self)
 
         intro = QLabel(
@@ -517,18 +547,30 @@ class GyroTab(QWidget):
         lay.addWidget(sett)
         lay.addStretch(1)
 
-    def on_sample(self, s):
+    def on_samples(self, samples):
+        for s in samples:
+            self.meter.feed(s)
+        last = samples[-1]
+        self.sample = last
+        now = time.monotonic()
+        if now - self._last_ui_t >= 0.066:      # ~15 Hz suficientes para lectura humana
+            self._last_ui_t = now
+            self.refresh_labels(last)
+
+    def refresh_labels(self, s):
         self.sample = s
-        self.meter.feed(s)
         degrees = self.meter.degrees(self.scale.value())
         for i, ax in enumerate("xyz"):
             self.deg_lbl[ax].setText(f"{degrees[i]:8.1f} °")
             self.raw_lbl[ax].setText(f"{self.meter.raw_seconds[i]:10.0f}")
-        if s["calibrated"]:
-            b = s["bias"]
-            self.bias_lbl.setText(f"Sesgo: calibrado ({b[0]}, {b[1]}, {b[2]})")
-        else:
-            self.bias_lbl.setText("Sesgo: esperando a que el mando esté quieto…")
+        bias_key = (s["calibrated"], s["bias"])
+        if bias_key != self._last_bias_key:
+            self._last_bias_key = bias_key
+            if s["calibrated"]:
+                b = s["bias"]
+                self.bias_lbl.setText(f"Sesgo: calibrado ({b[0]}, {b[1]}, {b[2]})")
+            else:
+                self.bias_lbl.setText("Sesgo: esperando a que el mando esté quieto…")
 
     def _calc(self):
         sc = self.meter.scale_for(self.real_deg.value())
@@ -579,18 +621,20 @@ class MainWindow(QMainWindow):
         self.cfg = wupcore.Config.load()
         self.backend = Backend(self)
         self._restart_forced = None
+        self._last_sample = None
 
         self.home = HomeTab(self)
         self.pad_view = PadView()
         self.gyro = GyroTab(self)
-        tabs = QTabWidget()
-        tabs.addTab(self.home, "Inicio")
-        tabs.addTab(self.pad_view, "Mando")
-        tabs.addTab(self.gyro, "Giroscopio")
-        self.setCentralWidget(tabs)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.home, "Inicio")
+        self.tabs.addTab(self.pad_view, "Mando")
+        self.tabs.addTab(self.gyro, "Giroscopio")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.setCentralWidget(self.tabs)
 
         self.backend.log.connect(self.home.append_log)
-        self.backend.telemetry.connect(self._on_sample)
+        self.backend.telemetry_batch.connect(self._on_samples)
         self.backend.status.connect(self._on_status)
         self.backend.state_changed.connect(self._on_state)
 
@@ -616,9 +660,25 @@ class MainWindow(QMainWindow):
             self.backend.stop()
 
     # -- senales del backend
-    def _on_sample(self, s):
-        self.pad_view.set_sample(s, self.cfg.gyro_scale, self.cfg.stick_deadzone)
-        self.gyro.on_sample(s)
+    def _on_tab_changed(self, _index):
+        if self._last_sample is None:
+            return
+        cur = self.tabs.currentWidget()
+        if cur is self.pad_view:
+            self.pad_view.set_sample(self._last_sample, self.cfg.gyro_scale, self.cfg.stick_deadzone)
+        elif cur is self.gyro:
+            self.gyro.refresh_labels(self._last_sample)
+
+    def _on_samples(self, samples):
+        last = samples[-1]
+        self._last_sample = last
+        if not self.isVisible() or self.isMinimized():
+            return
+        cur = self.tabs.currentWidget()
+        if cur is self.pad_view:
+            self.pad_view.set_sample(last, self.cfg.gyro_scale, self.cfg.stick_deadzone)
+        elif cur is self.gyro:
+            self.gyro.on_samples(samples)
 
     def _on_status(self, words):
         text = {
@@ -631,16 +691,20 @@ class MainWindow(QMainWindow):
         }.get(words[0] if words else "", " ".join(words))
         self.home.status.setText(text)
         if words and words[0] in ("lost", "searching"):      # sin pad no hay lectura que dibujar
+            self._last_sample = None
             self.pad_view.sample = None
-            self.pad_view.update()
+            if self.tabs.currentWidget() is self.pad_view:
+                self.pad_view.update()
 
     def _on_state(self, running):
         self.home.set_running(running)
         if running:
             self.home.status.setText("Buscando el GamePad…")
         else:
+            self._last_sample = None
             self.pad_view.sample = None
-            self.pad_view.update()
+            if self.tabs.currentWidget() is self.pad_view:
+                self.pad_view.update()
             if self._restart_forced is not None:
                 forced, self._restart_forced = self._restart_forced, None
                 self.home.collect()

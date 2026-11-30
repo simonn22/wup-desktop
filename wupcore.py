@@ -33,6 +33,8 @@ MODES = {
 class Config:
     mode: str = "monitor"
     remember_source: bool = True        # recordar el monitor elegido anteriormente (restore_token)
+    hw_scale: bool = False              # escalar video en GPU con VA-API (vapostproc) y respaldo CPU
+    input_hz: int = 180                 # frecuencia de muestreo de entrada / DSU (30..250 Hz)
     abxy_letters: bool = False          # False = posiciones Xbox
     touch: bool = True                  # tactil como pantalla tactil del escritorio
     screen_off: bool = False            # solo mando: apagar la luz de la pantalla del GamePad
@@ -106,6 +108,10 @@ def build_args(cfg, telemetry=True, force_gamepad=False):
             a += ["--image", cfg.image]
     if not cfg.remember_source and mode in ("monitor", "virtual", "native"):
         a.append("--no-remember")
+    if cfg.hw_scale and mode != "gamepad":
+        a.append("--hw-scale")
+    if cfg.input_hz:
+        a += ["--input-hz", str(max(30, min(250, int(cfg.input_hz))))]
     if telemetry:
         a.append("--telemetry")
     if not cfg.input:
@@ -160,22 +166,27 @@ BUTTONS = {
 
 def parse_line(line):
     """('T', dict) para telemetria, ('S', [palabras]) para estado, None si no es de ninguno."""
-    parts = line.strip().split()
+    parts = line.split()
     if not parts:
         return None
-    if parts[0] == "S":
+    tag = parts[0]
+    if tag == "S":
         return ("S", parts[1:])
-    if parts[0] == "T" and len(parts) == 20:
+    if tag == "T" and len(parts) == 20:
         try:
-            v = [int(parts[1])] + [int(parts[2], 16)] + [int(x) for x in parts[3:]]
+            return ("T", {
+                "t": int(parts[1]) * 0.001,
+                "buttons": int(parts[2], 16),
+                "lx": int(parts[3]), "ly": int(parts[4]),
+                "rx": int(parts[5]), "ry": int(parts[6]),
+                "touched": bool(int(parts[7])), "tx": int(parts[8]), "ty": int(parts[9]),
+                "accel": (int(parts[10]), int(parts[11]), int(parts[12])),
+                "gyro": (int(parts[13]), int(parts[14]), int(parts[15])),
+                "bias": (int(parts[16]), int(parts[17]), int(parts[18])),
+                "calibrated": bool(int(parts[19])),
+            })
         except ValueError:
             return None
-        return ("T", {
-            "t": v[0] / 1000.0, "buttons": v[1],
-            "lx": v[2], "ly": v[3], "rx": v[4], "ry": v[5],
-            "touched": bool(v[6]), "tx": v[7], "ty": v[8],
-            "accel": v[9:12], "gyro": v[12:15], "bias": v[15:18], "calibrated": bool(v[18]),
-        })
     return None
 
 
