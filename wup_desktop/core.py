@@ -16,9 +16,11 @@ import json
 import os
 from dataclasses import dataclass, field, asdict
 
+from wup_desktop import ROOT
+
 CONFIG_DIR = os.path.expanduser("~/.config/wup-desktop")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
-DEFAULTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "defaults.json")
+DEFAULTS_FILE = os.path.join(ROOT, "config", "defaults.json")
 
 MODES = {
     "monitor": "Monitor real",

@@ -38,9 +38,13 @@ import sys
 import time
 import zlib
 
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from wup_desktop import ROOT
+
 DSU_ADDR = ("127.0.0.1", 26760)
 CONFIG = os.path.expanduser("~/.config/wup-desktop/config.json")
-DEFAULTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "defaults.json")
+DEFAULTS = os.path.join(ROOT, "config", "defaults.json")
 MOTION_KEYS = ("axis_map", "accel_map", "accel_flip", "gyro_flip", "gyro_scale")
 DEG = math.pi / 180.0
 

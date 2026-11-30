@@ -570,7 +570,7 @@ int inputs_init(int abxy_letters, const char *touch_info, int enable_touch)
     g_touch = enable_touch ? make_touch(touch_info) : -1;
     g_sock = make_dsu();
     if (g_pad < 0 || (enable_touch && g_touch < 0))
-        fprintf(stderr, "Sin acceso a /dev/uinput: instala la regla udev (99-wup-uinput.rules) y ejecuta 'sudo modprobe uinput'.\n");
+        fprintf(stderr, "Sin acceso a /dev/uinput: instala la regla udev (config/99-wup-uinput.rules) y ejecuta 'sudo modprobe uinput'.\n");
     if (g_pad >= 0) fprintf(stderr, "Mando virtual creado.\n");
     if (g_touch >= 0) fprintf(stderr, "Tactil virtual creado.\n");
     if (g_sock >= 0) fprintf(stderr, "Servidor DSU (giroscopio) en 127.0.0.1:%d\n", DSU_PORT);

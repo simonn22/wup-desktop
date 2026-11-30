@@ -28,11 +28,11 @@ from PySide6.QtWidgets import (
     QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import wupcore  # noqa: E402
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from wup_desktop import ROOT, core as wupcore  # noqa: E402
 
-LAUNCHER = os.path.join(HERE, "wup-desktop.py")
+LAUNCHER = os.path.join(ROOT, "bin", "wup-desktop")
 # El lanzador necesita PyGObject/GStreamer del sistema: usa el python3 de /usr/bin si existe
 PYTHON = os.environ.get("WUP_PYTHON") or ("/usr/bin/python3" if os.path.exists("/usr/bin/python3")
                                           else sys.executable)

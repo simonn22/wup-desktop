@@ -2,10 +2,10 @@
  * Copyright (C) 2026 simonn22
  */
 /* Prueba de la logica de controles de escritorio, sin uinput ni GamePad.
- * Compilar: gcc -I.. -I<dir de wupstream.h> -o test_desktop test_desktop.c */
+ * Compilar: gcc -I../backend -I<dir de wupstream.h> -o test_desktop test_desktop.c */
 #include <stdio.h>
 #include <string.h>
-#include "../desktop.h"
+#include "desktop.h"
 
 static int keys[64], nk, bls[64], nb;
 static void on_key(void *c, int k) { (void)c; keys[nk++] = k; }

@@ -32,7 +32,9 @@ import subprocess
 import sys
 import time
 
-import wupclean
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from wup_desktop import ROOT, clean as wupclean
 import gi
 from gi.repository import Gio, GLib
 try:                                   # GStreamer solo hace falta para capturar o convertir imagenes
@@ -47,8 +49,7 @@ try:
 except (ValueError, ImportError, AttributeError):   # PyGObject/GLib antiguos
     unix_signal_add = GLib.unix_signal_add
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-BIN = os.environ.get("DESKTOP2PAD", os.path.join(HERE, "desktop2pad"))
+BIN = os.environ.get("DESKTOP2PAD", os.path.join(ROOT, "build", "desktop2pad"))
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 TOUCH_INFO = os.path.join(RUNTIME, "wup-desktop-touch")
 
@@ -430,8 +431,8 @@ def main():
     if not os.path.exists(BIN):
         sys.exit(f"No encuentro {BIN}. Ejecuta primero: sh build.sh")
     if "DESKTOP2PAD" not in os.environ:       # con un binario propio no se comprueba nada
-        sources = [os.path.join(HERE, n) for n in ("desktop2pad.c", "inputs.c", "inputs.h", "padmap.h",
-                                                   "audiopipe.h", "desktop.h")]
+        sources = [os.path.join(ROOT, "backend", n) for n in ("desktop2pad.c", "inputs.c", "inputs.h",
+                                                              "padmap.h", "audiopipe.h", "desktop.h")]
         newest = max((os.path.getmtime(p) for p in sources if os.path.exists(p)), default=0)
         if newest > os.path.getmtime(BIN):
             sys.exit("El binario desktop2pad es anterior a las fuentes (opciones nuevas como --screen-off, "

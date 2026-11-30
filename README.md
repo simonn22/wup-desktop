@@ -14,7 +14,7 @@ protocol (H.264 video, audio and sensor reading).
 - **Automatic reconnection** if the GamePad drops, without losing the virtual gamepad.
 - **Desktop controls** from the GamePad: volume, launcher, media keys, screenshot.
 - **"Gamepad only" mode**, with no screen capture (and with the GamePad screen backlight switchable off).
-- **`wup-motion-check.py`**: a tool that measures how motion comes out over DSU and works out the axis settings.
+- **`bin/wup-motion-check`**: a tool that measures how motion comes out over DSU and works out the axis settings.
 
 > Unofficial project, not affiliated with Nintendo. "Wii U" and "GamePad" are Nintendo trademarks.
 > This repository contains no Nintendo code, firmware or keys. You need your own console with homebrew
@@ -52,7 +52,7 @@ with; for another one: `WUP_STREAM_REF=<commit|tag> sh build.sh`), compiles `des
 For the virtual gamepad and touch screen (once only):
 
 ```sh
-sudo cp 99-wup-uinput.rules /etc/udev/rules.d/
+sudo cp config/99-wup-uinput.rules /etc/udev/rules.d/
 echo uinput | sudo tee /etc/modules-load.d/uinput.conf
 sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 ```
@@ -65,25 +65,26 @@ sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 Open WUP Stream on the console and run:
 
 ```sh
-./wup-desktop-gui.py                 # graphical interface
-./wup-desktop.py                     # real monitor (the KDE portal asks which one)
-./wup-desktop.py --virtual           # KDE virtual monitor
-./wup-desktop.py --window            # a specific window
-./wup-desktop.py --gamepad-only --image background.png   # gamepad only, with a still image on the GamePad
-./wup-desktop.py --gamepad-only --screen-off             # gamepad only, GamePad screen turned off
-./wup-desktop.py --help              # all options
+./bin/wup-desktop-gui                 # graphical interface
+./bin/wup-desktop                     # real monitor (the KDE portal asks which one)
+./bin/wup-desktop --virtual           # KDE virtual monitor
+./bin/wup-desktop --window            # a specific window
+./bin/wup-desktop --gamepad-only --image background.png   # gamepad only, with a still image on the GamePad
+./bin/wup-desktop --gamepad-only --screen-off             # gamepad only, GamePad screen turned off
+./bin/wup-desktop --help              # all options
 ```
 
 Common combinations:
 
 ```sh
-./wup-desktop.py --virtual --audio                             # with audio (also plays on the PC)
-./wup-desktop.py --virtual --audio-sink --audio-sink-default   # audio goes to the GamePad only
-./wup-desktop.py --virtual --desktop-controls                  # with desktop controls
+./bin/wup-desktop --virtual --audio                             # with audio (also plays on the PC)
+./bin/wup-desktop --virtual --audio-sink --audio-sink-default   # audio goes to the GamePad only
+./bin/wup-desktop --virtual --desktop-controls                  # with desktop controls
+./bin/wup-desktop --virtual --hw-scale                          # GPU scaling (VA-API) with CPU fallback
 ```
 
 Only one instance can run at a time. If something was left behind after an abrupt shutdown:
-`./wup-desktop.py --cleanup`.
+`./bin/wup-desktop --cleanup`.
 
 ### Desktop controls (`--desktop-controls`)
 
@@ -113,11 +114,11 @@ GamePad's accelerometer and gyroscope can have different axis orders, which is w
 To work them out, with the program running and the GamePad connected:
 
 ```sh
-./wup-motion-check.py --apply --save-default
+./bin/wup-motion-check --apply --save-default
 ```
 
 It asks you for three still poses (detected automatically) and about 12 s of gentle rotations, and saves the
-result in your configuration (`--save-default` also stores it as the project default, in `defaults.json`).
+result in your configuration (`--save-default` also stores it as the project default, in `config/defaults.json`).
 Then restart `wup-desktop`. By default it only corrects the accelerometer; add `--fix-gyro` if the gyroscope is
 misaligned too. `--selftest` exercises the algorithm without a GamePad.
 
@@ -129,7 +130,7 @@ misaligned too. `--selftest` exercises the algorithm without a GamePad.
 ## Configuration
 
 - Your settings: `~/.config/wup-desktop/config.json` (saved by the GUI).
-- Defaults for a fresh install: `defaults.json`, next to the program. Your configuration takes precedence.
+- Defaults for a fresh install: `config/defaults.json`. Your configuration takes precedence.
 
 ## Tests
 
@@ -139,20 +140,29 @@ sh tests/run.sh
 
 Without needing a GamePad, they test the desktop-controls logic, the audio ring buffer (with a simulated
 clock drift) and the calibration algorithm. `tests/fake_gamepad.py` simulates a GamePad over UDP with realistic
-physics and is used to test the real backend and `wup-motion-check.py` end to end.
+physics and is used to test the real backend and `bin/wup-motion-check` end to end.
 
 ## Layout
 
-| File | What it is |
-|---|---|
-| `desktop2pad.c` | Backend: talks to the GamePad (libwupstream), reconnects, and publishes gamepad, touch, DSU and audio |
-| `inputs.c`, `padmap.h` | Virtual gamepad, touch and keyboard (uinput) and the DSU server |
-| `audiopipe.h` | Audio ring buffer paced at 800.8 samples per video frame |
-| `desktop.h` | Desktop-controls logic |
-| `wup-desktop.py` | Launcher: KDE portal capture + GStreamer, and backend management |
-| `wupclean.py` | Lifecycle of `krfb` and the virtual audio output, and single-instance lock |
-| `wupcore.py`, `wup-desktop-gui.py` | Configuration and graphical interface (PySide6) |
-| `wup-motion-check.py` | Motion calibration over DSU |
+```text
+wup-desktop/
+├── backend/                  # C backend (built into build/desktop2pad)
+│   ├── desktop2pad.c         # GamePad protocol (libwupstream), video, audio & reconnect
+│   ├── inputs.c, inputs.h    # Virtual gamepad, touch & keyboard (uinput) + DSU server
+│   ├── padmap.h              # Stick, touch and sensor normalization
+│   ├── audiopipe.h           # Audio ring buffer paced at 800.8 samples/frame
+│   └── desktop.h             # Desktop-controls logic
+├── wup_desktop/              # Python package
+│   ├── cli.py                # Launcher: KDE portal capture + GStreamer & backend management
+│   ├── gui.py                # Graphical interface (PySide6)
+│   ├── core.py               # Configuration, argument builder & telemetry parser
+│   ├── clean.py              # krfb / virtual audio sink lifecycle & single-instance lock
+│   └── motion_check.py       # Motion calibration over DSU
+├── bin/                      # Executable entrypoints (wup-desktop, wup-desktop-gui, wup-motion-check)
+├── config/                   # defaults.json and udev rule (99-wup-uinput.rules)
+├── tests/                    # Automated tests and UDP GamePad simulator (fake_gamepad.py)
+└── build.sh                  # Builds build/desktop2pad and installs the desktop menu entry
+```
 
 ## Troubleshooting
 
