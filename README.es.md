@@ -15,6 +15,7 @@ con el GamePad (vídeo H.264, audio y lectura de sensores).
 - **Controles de escritorio** con el GamePad: volumen, lanzador, multimedia, captura de pantalla.
 - **Modo «solo mando»**, sin captura de pantalla (y con la luz de la pantalla apagable).
 - **`wup-motion-check.py`**: herramienta que mide cómo sale el movimiento por DSU y calcula los ajustes de ejes.
+- **Interfaz en español e inglés**, con un selector arriba a la derecha de la ventana.
 
 > Proyecto no oficial. No está afiliado a Nintendo. «Wii U» y «GamePad» son marcas de Nintendo.
 > Este repositorio no contiene código, firmware ni claves de Nintendo. Necesitas tu propia consola con
@@ -81,6 +82,10 @@ Combinaciones habituales:
 ./wup-desktop.py --virtual --desktop-controls            # con controles de escritorio
 ```
 
+La interfaz sigue por defecto el idioma del sistema (español o inglés). Cámbialo con el selector de arriba a la
+derecha de la ventana; se aplica la próxima vez que abras la aplicación. Los mensajes del backend y de las
+herramientas de línea de comandos (también el panel de registro) están, por ahora, solo en español.
+
 Solo puede haber una instancia a la vez. Si algo quedó colgado tras un cierre brusco: `./wup-desktop.py --cleanup`.
 
 ### Controles de escritorio (`--desktop-controls`)
@@ -122,7 +127,7 @@ también está desalineado. `--selftest` prueba el algoritmo sin GamePad.
 > La convención objetivo sale de servidores DSU que funcionan con CEMU (plano boca arriba = −1 g en Y, borde
 > superior al techo = +1 g en Z, borde izquierdo al techo = +1 g en X). El último paso, qué hace CEMU con esos
 > datos, no se ha podido verificar leyendo su código: valídalo en un juego y, si algún giro sale invertido,
-> ajusta el flip de ese eje en la pestaña **Giroscopio**.
+> ajusta el flip de ese eje en la pestaña **Giroscopio** (**Gyroscope** si la interfaz está en inglés).
 
 ## Configuración
 
@@ -136,7 +141,8 @@ sh tests/run.sh
 ```
 
 Prueban, sin necesidad de GamePad, la lógica de los controles de escritorio, el anillo de audio (con una
-simulación de deriva de reloj) y el algoritmo de calibración. `tests/fake_gamepad.py` simula un GamePad por UDP
+simulación de deriva de reloj), el algoritmo de calibración y la traducción de la interfaz (con un Qt
+simulado, sin necesitar PySide6). `tests/fake_gamepad.py` simula un GamePad por UDP
 con física realista y sirve para probar de punta a punta el backend real y `wup-motion-check.py`.
 
 ## Estructura
@@ -150,6 +156,7 @@ con física realista y sirve para probar de punta a punta el backend real y `wup
 | `wup-desktop.py` | Lanzador: captura con el portal de KDE + GStreamer y gestiona el backend |
 | `wupclean.py` | Ciclo de vida de `krfb`, de la salida de audio virtual y bloqueo de instancia única |
 | `wupcore.py`, `wup-desktop-gui.py` | Configuración y interfaz gráfica (PySide6) |
+| `i18n.py` | Idiomas de la interfaz: el español es el idioma de origen y el inglés es un diccionario |
 | `wup-motion-check.py` | Calibración del movimiento por DSU |
 
 ## Problemas frecuentes

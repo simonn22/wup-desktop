@@ -39,6 +39,7 @@ class Config:
     reconnect: bool = True              # si se pierde el GamePad, buscarlo y reconectar solo
     desktop_controls: bool = False      # una tecla del pad hace de modificador: volumen, lanzador...
     desktop_key: str = "tv"             # "tv" o "home"
+    language: str = ""                  # idioma de la GUI: "es", "en"; vacio = el del sistema
     audio: bool = False                 # mandar el audio del PC al GamePad
     audio_sink: bool = False            # salida virtual «WUP GamePad» (el PC no suena)
     audio_sink_default: bool = False    # ponerla como predeterminada durante la sesion

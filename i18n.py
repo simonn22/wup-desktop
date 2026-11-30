@@ -1,0 +1,234 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 simonn22
+"""
+i18n: idiomas de la interfaz grafica / GUI languages.
+
+El idioma de origen es el espanol: en el codigo, cada texto visible va envuelto en tr("texto en espanol")
+y, si el idioma activo es el ingles, se sustituye por su traduccion de EN. Si un texto no esta en EN,
+se muestra tal cual (en espanol): tests/test_i18n.py comprueba que no falte ninguno.
+
+The source language is Spanish: every visible string in the code is wrapped in tr("Spanish text") and,
+when English is active, replaced by its translation in EN. A missing entry falls back to the Spanish text
+(tests/test_i18n.py checks that none is missing).
+
+Para anadir un idioma: anade su codigo a LANGS y un diccionario como EN / To add a language: add its code
+to LANGS and a dictionary like EN.
+"""
+import os
+
+LANGS = {"es": "Español", "en": "English"}
+_current = "es"
+
+
+def detect():
+    """Idioma del sistema: espanol si el locale empieza por 'es'; ingles en cualquier otro caso."""
+    for var in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        value = os.environ.get(var, "")
+        if value:
+            return "es" if value.split(":")[0].lower().startswith("es") else "en"
+    return "en"
+
+
+def set_language(code):
+    global _current
+    _current = code if code in LANGS else "es"
+
+
+def current():
+    return _current
+
+
+def tr_in(code, text):
+    """Traduce `text` al idioma `code` (sin depender del idioma activo)."""
+    return EN.get(text, text) if code == "en" else text
+
+
+def tr(text):
+    """Traduce `text` (en espanol) al idioma activo."""
+    return tr_in(_current, text)
+
+
+EN = {
+    'El proceso no respondio: se fuerza el cierre.':
+        'The process did not respond: forcing it to close.',
+    'Proceso terminado (codigo {code}).':
+        'Process finished (code {code}).',
+    'No se pudo ejecutar {python}. Indica otro con WUP_PYTHON=/ruta/python3.':
+        'Could not run {python}. Specify another one with WUP_PYTHON=/path/to/python3.',
+    'Sin datos del GamePad.\nInicia un modo (o conecta solo para calibrar).':
+        'No GamePad data.\nStart a mode (or connect just to calibrate).',
+    'Izq.':
+        'Left',
+    'Der.':
+        'Right',
+    'Táctil: ({x}, {y})':
+        'Touch: ({x}, {y})',
+    'Táctil: —':
+        'Touch: —',
+    'Giroscopio (°/s con la escala actual)  |  Acelerómetro (g): ':
+        'Gyroscope (°/s at the current scale)  |  Accelerometer (g): ',
+    'Monitor real':
+        'Real monitor',
+    'Ventana concreta (sin táctil)':
+        'Specific window (no touch)',
+    'Monitor virtual de KDE (1080p reducido a 854×480)':
+        'KDE virtual monitor (1080p scaled down to 854×480)',
+    'Monitor virtual 854×480 (experimental, krfb)':
+        '854×480 virtual monitor (experimental, krfb)',
+    'Solo mando (imagen fija en el GamePad)':
+        'Gamepad only (still image on the GamePad)',
+    'Qué mostrar en el GamePad':
+        'What to show on the GamePad',
+    'Recordar el monitor elegido anteriormente':
+        'Remember the previously chosen monitor',
+    'Imagen para «solo mando»:':
+        'Image for “gamepad only”:',
+    '(imagen por defecto: silueta de un mando)':
+        '(default image: a controller silhouette)',
+    'Elegir…':
+        'Choose…',
+    'Quitar':
+        'Remove',
+    'Apagar la pantalla del GamePad en «solo mando» (se enciende al cerrar; con los controles de escritorio, modificador + ZL la alterna)':
+        'Turn off the GamePad screen in “gamepad only” (it turns back on when closed; with desktop controls, modifier + ZL toggles it)',
+    'Audio':
+        'Audio',
+    'Enviar el audio del PC al GamePad (la salida predeterminada)':
+        'Send the PC audio to the GamePad (the default output)',
+    'Usar una salida virtual «WUP GamePad» (el PC deja de sonar para las aplicaciones que mandes a ella desde el mezclador)':
+        'Use a virtual “WUP GamePad” output (the PC stops playing the applications you send to it from the mixer)',
+    'Ponerla como salida predeterminada mientras dure la sesión':
+        'Make it the default output for the duration of the session',
+    'Fuente concreta:':
+        'Specific source:',
+    '(vacío = la salida predeterminada; ver «pactl list short sources»)':
+        '(empty = the default output; see “pactl list short sources”)',
+    'Entradas':
+        'Inputs',
+    'Crear mando virtual, giroscopio (servidor DSU) y táctil':
+        'Create virtual gamepad, gyroscope (DSU server) and touch',
+    'Usar el táctil del GamePad como pantalla táctil del escritorio':
+        'Use the GamePad touch screen as a desktop touch screen',
+    'Probar la vibración: el GamePad vibra 3 veces al conectar':
+        'Test rumble: the GamePad vibrates 3 times on connect',
+    'Reconectar solo si se pierde el GamePad':
+        'Reconnect automatically if the GamePad is lost',
+    'Controles de escritorio con una tecla modificadora del GamePad':
+        'Desktop controls with a GamePad modifier key',
+    'Modificador solo: lanzador. + PLUS/MINUS volumen, X silencio, A play/pausa, izquierda/derecha pista, R3 captura, arriba/abajo brillo del GamePad.':
+        'Modifier alone: launcher. + PLUS/MINUS volume, X mute, A play/pause, left/right track, R3 screenshot, up/down GamePad brightness.',
+    'TV (recomendado: ningún juego la usa)':
+        'TV (recommended: no game uses it)',
+    'HOME (deja de llegar a los juegos)':
+        'HOME (no longer reaches games)',
+    'Tecla modificadora:':
+        'Modifier key:',
+    'Posiciones de un mando Xbox (recomendado)':
+        'Xbox controller positions (recommended)',
+    'Letras impresas del GamePad':
+        'Letters printed on the GamePad',
+    'Botones A/B/X/Y:':
+        'A/B/X/Y buttons:',
+    'Zona muerta sticks:':
+        'Stick dead zone:',
+    'Iniciar':
+        'Start',
+    'Detener':
+        'Stop',
+    'Detenido':
+        'Stopped',
+    'Imagen para el GamePad':
+        'Image for the GamePad',
+    'Imágenes (*.png *.jpg *.jpeg *.bmp *.webp *.rgba);;Todos los archivos (*)':
+        'Images (*.png *.jpg *.jpeg *.bmp *.webp *.rgba);;All files (*)',
+    '<b>Cómo calibrar</b><br>1) Deja el mando quieto un momento: el sesgo se mide solo (abajo verás «calibrado»).<br>2) Pulsa «Poner a cero» y gira el mando <b>una vuelta completa (360°)</b> sobre un solo eje, con calma. Pulsa «Calcular escala».<br>3) Comprueba: gira 90° y mira que marque ≈ 90°. Si en el emulador se mueve al revés, invierte ese eje. Guarda y aplica.':
+        '<b>How to calibrate</b><br>1) Leave the controller still for a moment: the bias is measured automatically (you will see “calibrated” below).<br>2) Press “Reset to zero” and rotate the controller <b>one full turn (360°)</b> around a single axis, slowly. Press “Calculate scale”.<br>3) Check: rotate 90° and make sure it reads ≈ 90°. If it moves the wrong way in the emulator, invert that axis. Save and apply.',
+    'Conectar el GamePad solo para calibrar':
+        'Connect the GamePad just to calibrate',
+    'Sesgo: sin datos':
+        'Bias: no data',
+    'Medidor de giro':
+        'Rotation meter',
+    'Eje {axis}':
+        'Axis {axis}',
+    '<i>(grados con la escala actual · unidades crudas×s)</i>':
+        '<i>(degrees at the current scale · raw units×s)</i>',
+    'Poner a cero':
+        'Reset to zero',
+    'Calcular escala':
+        'Calculate scale',
+    'Giro real que hiciste:':
+        'Actual rotation you made:',
+    'Ajustes':
+        'Settings',
+    '  unidades por °/s':
+        '  units per °/s',
+    'Escala:':
+        'Scale:',
+    'Zona muerta:':
+        'Dead zone:',
+    'Eje del pad para cada giro:':
+        'Pad axis for each rotation:',
+    'El acelerómetro usa el mismo mapa que el giroscopio':
+        'The accelerometer uses the same map as the gyroscope',
+    'Desmárcalo si arreglaste el giro permutando ejes y la gravedad sale torcida (p. ej. CEMU cree que miras al suelo): el acelerómetro del pad puede tener otro orden de ejes. wup-motion-check.py calcula este mapa.':
+        "Uncheck it if you fixed the rotation by permuting axes and gravity comes out skewed (e.g. Cemu thinks you are looking at the floor): the pad's accelerometer can have a different axis order. wup-motion-check.py works this map out.",
+    'acel {axis} ←':
+        'accel {axis} ←',
+    'Eje del pad para cada eje del acelerómetro:':
+        'Pad axis for each accelerometer axis:',
+    'Invertir giroscopio:':
+        'Invert gyroscope:',
+    'Invertir acelerómetro:':
+        'Invert accelerometer:',
+    'Guardar y aplicar':
+        'Save and apply',
+    'Sesgo: calibrado ({x}, {y}, {z})':
+        'Bias: calibrated ({x}, {y}, {z})',
+    'Sesgo: esperando a que el mando esté quieto…':
+        'Bias: waiting for the controller to be still…',
+    'Aún no hay giro medido: pulsa «Poner a cero» y gira el mando.':
+        'No rotation measured yet: press “Reset to zero” and rotate the controller.',
+    'Escala medida: {scale:.1f} unidades por °/s (eje dominante {axis}).':
+        'Measured scale: {scale:.1f} units per °/s (dominant axis {axis}).',
+    ' Aviso: hubo mucho giro en otros ejes; repite girando sobre un solo eje.':
+        ' Warning: there was a lot of rotation on other axes; repeat rotating around a single axis.',
+    ' Pulsa «Guardar y aplicar».':
+        ' Press “Save and apply”.',
+    'Ejes repetidos':
+        'Repeated axes',
+    'Cada eje del acelerómetro debe salir de un eje distinto del pad.':
+        'Each accelerometer axis must come from a different pad axis.',
+    'Cada giro (pitch, yaw, roll) debe salir de un eje distinto del pad.':
+        'Each rotation (pitch, yaw, roll) must come from a different pad axis.',
+    'Guardado.':
+        'Saved.',
+    'Inicio':
+        'Home',
+    'Mando':
+        'Controller',
+    'Giroscopio':
+        'Gyroscope',
+    'Reiniciar':
+        'Restart',
+    'Para aplicar los cambios hay que reiniciar la conexión. ¿Reiniciar ahora?':
+        'To apply the changes the connection has to be restarted. Restart now?',
+    'Conectado al GamePad':
+        'Connected to the GamePad',
+    'Conectado · giroscopio calibrado':
+        'Connected · gyroscope calibrated',
+    'Buscando el GamePad… (abre WUP Stream en el Homebrew Menu)':
+        'Looking for the GamePad… (open WUP Stream in the Homebrew Menu)',
+    'Conexión perdida · reconectando…':
+        'Connection lost · reconnecting…',
+    'No se encontró ningún GamePad (¿WUP Stream abierto, misma red?)':
+        'No GamePad found (is WUP Stream open, on the same network?)',
+    'Desconectado':
+        'Disconnected',
+    'Buscando el GamePad…':
+        'Looking for the GamePad…',
+    'Idioma':
+        'Language',
+    'El idioma cambiará la próxima vez que abras la aplicación.':
+        'The language will change the next time you open the application.',
+}
