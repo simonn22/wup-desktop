@@ -126,6 +126,33 @@ def kill_stale_krfb():
     return len(victims)
 
 
+def kill_stale_hyprland_virtual():
+    """Elimina una salida headless 'wup-pad' en Hyprland si quedó de una ejecución anterior."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or not shutil.which("hyprctl"):
+        return 0
+    try:
+        r = subprocess.run(["hyprctl", "monitors", "-j"], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    if r.returncode != 0 or f'"{KRFB_NAME}"' not in r.stdout:
+        return 0
+    try:
+        rm = subprocess.run(["hyprctl", "output", "remove", KRFB_NAME],
+                            capture_output=True, text=True, timeout=3)
+        return 1 if rm.returncode == 0 else 0
+    except (OSError, subprocess.SubprocessError):
+        return 0
+
+
+def default_audio_monitor():
+    """Devuelve '<default_sink>.monitor' vía pactl (útil en sistemas PulseAudio sin pipewiresrc)."""
+    if not pactl_available():
+        return ""
+    r = _pactl("get-default-sink")
+    sink = r.stdout.strip() if r.returncode == 0 else ""
+    return f"{sink}.monitor" if sink else ""
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -215,7 +242,7 @@ class VirtualSink:
 # --------------------------------------------------------------------- todo
 
 def cleanup_leftovers():
-    """Elimina restos de ejecuciones anteriores. Devuelve (krfb_muertos, salidas_descargadas)."""
-    krfb = kill_stale_krfb()
+    """Elimina restos de ejecuciones anteriores. Devuelve (monitores_limpiados, salidas_audio_descargadas)."""
+    virtuals = kill_stale_krfb() + kill_stale_hyprland_virtual()
     sinks = purge_stale_sinks() if pactl_available() else 0
-    return krfb, sinks
+    return virtuals, sinks

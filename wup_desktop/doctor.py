@@ -3,7 +3,8 @@
 """
 doctor: enumeracion de salidas/fuentes y diagnostico del sistema (--doctor).
 
-Comprueba binario, /dev/uinput, sesion Wayland, plugins GStreamer, pactl, herramientas KDE,
+Comprueba binario, /dev/uinput, sesion grafica (Wayland o X11), portal xdg-desktop-portal,
+plugins GStreamer, pactl, herramientas del escritorio (KDE, GNOME, Hyprland, Sway, wlroots, X11),
 firewall (puertos UDP 50000-50001 para el GamePad) y puerto DSU 26760. Solo biblioteca estandar
 (PyGObject/Gst es opcional).
 
@@ -16,7 +17,7 @@ import shutil
 import socket
 import subprocess
 
-from wup_desktop import ROOT
+from wup_desktop import ROOT, desktop as wupdesktop
 from wup_desktop.clean import SINK_NAME
 
 BACKEND_SOURCES = (
@@ -54,14 +55,20 @@ def parse_kscreen_outputs(text):
 
 
 def list_outputs():
-    """Lista ordenada de nombres de salida de KWin segun kscreen-doctor (vacia si no existe)."""
-    try:
-        res = subprocess.run(["kscreen-doctor", "-o"], capture_output=True, text=True, timeout=5)
-    except (OSError, subprocess.SubprocessError):
-        return []
-    if res.returncode != 0:
-        return []
-    return parse_kscreen_outputs(res.stdout)
+    """Lista ordenada de nombres de salida del escritorio actual (Wayland o X11)."""
+    return wupdesktop.list_outputs()
+
+
+def format_source_types(mask):
+    """Formatea la mascara AvailableSourceTypes del portal ScreenCast."""
+    names = []
+    if mask & 1:
+        names.append("Monitor")
+    if mask & 2:
+        names.append("Ventana")
+    if mask & 4:
+        names.append("Virtual")
+    return ", ".join(names) if names else "ninguno"
 
 
 def parse_pactl_sources(text):
@@ -183,19 +190,19 @@ def _check_uinput():
     return Check("ok", "/dev/uinput", "Disponible con permisos de lectura y escritura")
 
 
-def _check_session():
+def _check_session(env):
+    if env.session_type == "wayland":
+        return Check("ok", "Sesión gráfica", env.label)
+    if env.session_type == "x11":
+        return Check("ok", "Sesión gráfica",
+                     f"{env.label} (captura vía ximagesrc; sin monitor virtual)")
     stype = os.environ.get("XDG_SESSION_TYPE", "")
-    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "")
-    wayland = os.environ.get("WAYLAND_DISPLAY", "")
-    if stype == "wayland" or wayland:
-        label = f"Wayland ({desktop})" if desktop else "Wayland"
-        return Check("ok", "Sesión gráfica", label)
     return Check("warn", "Sesión gráfica",
-                 f"No parece Wayland (XDG_SESSION_TYPE={stype or 'desconocido'}). "
-                 "La captura está pensada para KDE Plasma / Wayland; --gamepad-only sí funcionará.")
+                 f"No se detecta Wayland ni X11 (XDG_SESSION_TYPE={stype or 'desconocido'}). "
+                 "El modo --gamepad-only sí funcionará.")
 
 
-def _check_gstreamer():
+def _check_gstreamer(env):
     try:
         import gi
         gi.require_version("Gst", "1.0")
@@ -203,12 +210,19 @@ def _check_gstreamer():
         Gst.init(None)
     except Exception as e:
         return [Check("fail", "GStreamer (PyGObject)",
-                      f"No disponible ({e}). Instala python3-gobject, gstreamer1-plugins-base y pipewire-gstreamer.")]
+                      f"No disponible ({e}). Instala python3-gobject, gstreamer1-plugins-base y "
+                      "gstreamer1-plugins-good / pipewire-gstreamer.")]
 
     checks = []
     missing_req = []
-    if Gst.ElementFactory.find("pipewiresrc") is None:
-        missing_req.append("pipewiresrc")
+    if env.session_type == "x11":
+        src_name = "ximagesrc"
+        if Gst.ElementFactory.find("ximagesrc") is None:
+            missing_req.append("ximagesrc (gstreamer1-plugins-good)")
+    else:
+        src_name = "pipewiresrc"
+        if Gst.ElementFactory.find("pipewiresrc") is None:
+            missing_req.append("pipewiresrc (pipewire-gstreamer)")
     if Gst.ElementFactory.find("videoconvertscale") is None and (
         Gst.ElementFactory.find("videoscale") is None or Gst.ElementFactory.find("videoconvert") is None
     ):
@@ -223,7 +237,7 @@ def _check_gstreamer():
         if Gst.ElementFactory.find("videoconvertscale") is not None:
             opt.append("videoconvertscale")
         checks.append(Check("ok", "Plugins GStreamer vídeo",
-                            "pipewiresrc" + (", " + ", ".join(opt) if opt else "")))
+                            src_name + (", " + ", ".join(opt) if opt else "")))
 
     if Gst.ElementFactory.find("vapostproc") is not None:
         checks.append(Check("ok", "Escalado GPU (VA-API)", "vapostproc disponible (--hw-scale)"))
@@ -251,24 +265,112 @@ def _check_audio():
     return Check("ok", "Audio (pactl)", f"Servidor activo ({n} fuente(s) detectadas)")
 
 
-def _check_kde_tools():
-    checks = []
-    if shutil.which("kscreen-doctor"):
-        outs = list_outputs()
-        detail = ", ".join(outs) if outs else "sin salidas detectadas"
-        checks.append(Check("ok", "Salidas KDE (kscreen-doctor)", detail))
-    else:
-        checks.append(Check("warn", "Salidas KDE (kscreen-doctor)",
-                            "No instalado (no se podrá asignar automáticamente el táctil al monitor virtual)."))
+def _check_portal(env):
+    try:
+        from gi.repository import Gio, GLib
+        bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        res = bus.call_sync(
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.DBus.Properties", "Get",
+            GLib.Variant("(ss)", ("org.freedesktop.portal.ScreenCast", "AvailableSourceTypes")),
+            GLib.VariantType("(v)"), Gio.DBusCallFlags.NONE, 2000, None,
+        )
+        mask = int(res.unpack()[0])
+        if mask > 0:
+            return Check("ok", "Portal ScreenCast (Wayland)",
+                         f"Disponible (fuentes: {format_source_types(mask)})")
+        return Check("warn", "Portal ScreenCast (Wayland)",
+                     f"Responde en D-Bus pero no anuncia fuentes. Comprueba {env.portal_backend}.")
+    except Exception as e:
+        return Check("fail", "Portal ScreenCast (Wayland)",
+                     f"No disponible ({e}). Instala xdg-desktop-portal y {env.portal_backend}.")
 
-    has_krfb = shutil.which("krfb-virtualmonitor") is not None
-    has_setpriv = shutil.which("setpriv") is not None
-    if has_krfb:
-        note = "con setpriv" if has_setpriv else "sin setpriv (recomendado util-linux)"
-        checks.append(Check("ok", "Monitor nativo (krfb)", f"krfb-virtualmonitor disponible ({note})"))
+
+def _check_desktop_tools(env):
+    checks = []
+    if env.session_type == "x11":
+        if shutil.which("xrandr"):
+            outs = wupdesktop.list_outputs(env)
+            detail = ", ".join(outs) if outs else "sin salidas detectadas"
+            checks.append(Check("ok", "Salidas X11 (xrandr)", detail))
+        else:
+            checks.append(Check("warn", "Salidas X11 (xrandr)",
+                                "xrandr no instalado (se capturará la pantalla completa)."))
+        if shutil.which("xinput"):
+            checks.append(Check("ok", "Táctil X11 (xinput)", "xinput disponible"))
+        else:
+            checks.append(Check("warn", "Táctil X11 (xinput)",
+                                "xinput no instalado (opcional; necesario para asignar el táctil a un monitor)."))
+        if shutil.which("xdotool") or shutil.which("xwininfo"):
+            tool = "xdotool" if shutil.which("xdotool") else "xwininfo"
+            checks.append(Check("ok", "Selector de ventana X11", f"{tool} disponible (--window)"))
+        else:
+            checks.append(Check("warn", "Selector de ventana X11",
+                                "Falta xdotool o xwininfo (opcional; necesario para --window en X11)."))
+        return checks
+
+    if env.session_type == "wayland":
+        checks.append(_check_portal(env))
+
+    if env.desktop == "kde":
+        if shutil.which("kscreen-doctor"):
+            outs = wupdesktop.list_outputs(env)
+            detail = ", ".join(outs) if outs else "sin salidas detectadas"
+            checks.append(Check("ok", "Salidas KDE (kscreen-doctor)", detail))
+        else:
+            checks.append(Check("warn", "Salidas KDE (kscreen-doctor)",
+                                "No instalado (no se podrá asignar automáticamente el táctil al monitor)."))
+        has_krfb = shutil.which("krfb-virtualmonitor") is not None
+        has_setpriv = shutil.which("setpriv") is not None
+        if has_krfb:
+            note = "con setpriv" if has_setpriv else "sin setpriv (recomendado util-linux)"
+            checks.append(Check("ok", "Monitor nativo KDE (krfb)", f"krfb-virtualmonitor disponible ({note})"))
+        else:
+            checks.append(Check("warn", "Monitor nativo KDE (krfb)",
+                                "krfb-virtualmonitor no instalado (opcional; solo para --virtual-native en KDE)."))
+    elif env.desktop == "gnome":
+        outs = wupdesktop.list_outputs(env)
+        if outs:
+            checks.append(Check("ok", "Salidas GNOME (Mutter DisplayConfig)", ", ".join(outs)))
+        else:
+            checks.append(Check("warn", "Salidas GNOME (Mutter DisplayConfig)",
+                                "No se pudieron consultar salidas de Mutter (táctil automático limitado)."))
+        has_gs = shutil.which("gsettings") is not None
+        try:
+            from gi.repository import Gio
+            src = Gio.SettingsSchemaSource.get_default()
+            has_schema = src is not None and src.lookup(wupdesktop.GNOME_TOUCH_SCHEMA, True) is not None
+        except Exception:
+            has_schema = False
+        if has_schema or has_gs:
+            checks.append(Check("ok", "Táctil GNOME (GSettings)", "Esquema touchscreen disponible"))
+        else:
+            checks.append(Check("warn", "Táctil GNOME (GSettings)",
+                                "Falta gsettings / gsettings-desktop-schemas (opcional; para asignar el táctil)."))
+    elif env.desktop == "hyprland":
+        if shutil.which("hyprctl"):
+            outs = wupdesktop.list_outputs(env)
+            detail = ", ".join(outs) if outs else "sin salidas detectadas"
+            checks.append(Check("ok", "Hyprland (hyprctl)", f"Disponible ({detail})"))
+        else:
+            checks.append(Check("warn", "Hyprland (hyprctl)",
+                                "hyprctl no disponible (necesario para monitor virtual y táctil automático)."))
+    elif env.desktop == "sway":
+        if shutil.which("swaymsg"):
+            outs = wupdesktop.list_outputs(env)
+            detail = ", ".join(outs) if outs else "sin salidas detectadas"
+            checks.append(Check("ok", "Sway (swaymsg)", f"Disponible ({detail})"))
+        else:
+            checks.append(Check("warn", "Sway (swaymsg)",
+                                "swaymsg no disponible (necesario para monitor virtual y táctil automático)."))
     else:
-        checks.append(Check("warn", "Monitor nativo (krfb)",
-                            "krfb-virtualmonitor no instalado (opcional; solo para --virtual-native)."))
+        outs = wupdesktop.list_outputs(env)
+        if outs:
+            checks.append(Check("ok", "Salidas detectadas", ", ".join(outs)))
+        else:
+            checks.append(Check("warn", "Salidas de pantalla",
+                                "No se detectó wlr-randr/xrandr (opcional; solo para listar salidas y táctil)."))
     return checks
 
 
@@ -320,14 +422,15 @@ def run_doctor(bin_path=None):
     """Ejecuta todas las comprobaciones y devuelve una lista de Check."""
     if bin_path is None:
         bin_path = os.environ.get("DESKTOP2PAD", os.path.join(ROOT, "build", "desktop2pad"))
+    env = wupdesktop.detect_environment()
     checks = [
         _check_binary(bin_path),
         _check_uinput(),
-        _check_session(),
+        _check_session(env),
     ]
-    checks.extend(_check_gstreamer())
+    checks.extend(_check_gstreamer(env))
     checks.append(_check_audio())
-    checks.extend(_check_kde_tools())
+    checks.extend(_check_desktop_tools(env))
     checks.append(_check_firewall())
     checks.append(_check_dsu_port())
     return checks

@@ -71,10 +71,16 @@ EN = {
         'Real monitor',
     'Ventana concreta (sin táctil)':
         'Specific window (no touch)',
-    'Monitor virtual de KDE (1080p reducido a 854×480)':
-        'KDE virtual monitor (1080p scaled down to 854×480)',
-    'Monitor virtual 854×480 (experimental, krfb)':
-        '854×480 virtual monitor (experimental, krfb)',
+    'Monitor virtual (portal / escritorio, reducido a 854×480)':
+        'Virtual monitor (portal / desktop, scaled down to 854×480)',
+    'Monitor virtual nativo 854×480 (experimental)':
+        'Native 854×480 virtual monitor (experimental)',
+    'Wayland: usa el monitor virtual del portal (KDE Plasma, GNOME) o crea una salida headless en Sway/Hyprland.':
+        'Wayland: uses the portal virtual monitor (KDE Plasma, GNOME) or creates a headless output on Sway/Hyprland.',
+    'Wayland: crea un monitor virtual de 854×480 reales (krfb en KDE, portal en GNOME, headless en Sway/Hyprland).':
+        'Wayland: creates a native 854×480 virtual monitor (krfb on KDE, portal on GNOME, headless on Sway/Hyprland).',
+    'Monitor al que asignar el táctil (en X11 también elige qué monitor capturar si tienes varios).':
+        'Monitor to map touch input to (on X11 this also selects which monitor to capture if you have multiple).',
     'Solo mando (imagen fija en el GamePad)':
         'Gamepad only (still image on the GamePad)',
     'Qué mostrar en el GamePad':
@@ -305,12 +311,12 @@ EN = {
         'Connected to the GamePad',
     'Conectado · giroscopio calibrado':
         'Connected · gyroscope calibrated',
-    'Buscando el GamePad… (abre WUP Stream en el Homebrew Menu)':
-        'Looking for the GamePad… (open WUP Stream in the Homebrew Menu)',
+    'Buscando el GamePad… (pulsa - para abrir Stream en el Homebrew Menu)':
+        'Looking for the GamePad… (press - to open Stream in the Homebrew Menu)',
     'Conexión perdida · reconectando…':
         'Connection lost · reconnecting…',
-    'No se encontró ningún GamePad (¿WUP Stream abierto, misma red?)':
-        'No GamePad found (is WUP Stream open, on the same network?)',
+    'No se encontró ningún GamePad (¿Stream abierto, misma red?)':
+        'No GamePad found (is Stream open, on the same network?)',
     'Desconectado':
         'Disconnected',
     'Buscando el GamePad…':

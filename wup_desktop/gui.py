@@ -272,6 +272,10 @@ class HomeTab(QWidget):
             rb.setChecked(cfg.mode == key)
             self.modes[key] = rb
             bl.addWidget(rb)
+        self.modes["virtual"].setToolTip(
+            tr("Wayland: usa el monitor virtual del portal (KDE Plasma, GNOME) o crea una salida headless en Sway/Hyprland."))
+        self.modes["native"].setToolTip(
+            tr("Wayland: crea un monitor virtual de 854×480 reales (krfb en KDE, portal en GNOME, headless en Sway/Hyprland)."))
         self.remember_source = QCheckBox(tr("Recordar el monitor elegido anteriormente"))
         self.remember_source.setChecked(cfg.remember_source)
         bl.addWidget(self.remember_source)
@@ -407,6 +411,8 @@ class HomeTab(QWidget):
         trow = QHBoxLayout()
         self.touch_output = QComboBox()
         self.touch_output.setEditable(True)
+        self.touch_output.setToolTip(
+            tr("Monitor al que asignar el táctil (en X11 también elige qué monitor capturar si tienes varios)."))
         self.touch_output.addItem(tr("(Automático)"), "")
         if cfg.touch_output:
             self.touch_output.addItem(cfg.touch_output, cfg.touch_output)
@@ -1387,9 +1393,9 @@ class MainWindow(QMainWindow):
         text = {
             "connected": tr("Conectado al GamePad"),
             "calibrated": tr("Conectado · giroscopio calibrado"),
-            "searching": tr("Buscando el GamePad… (abre WUP Stream en el Homebrew Menu)"),
+            "searching": tr("Buscando el GamePad… (pulsa - para abrir Stream en el Homebrew Menu)"),
             "lost": tr("Conexión perdida · reconectando…"),
-            "nopad": tr("No se encontró ningún GamePad (¿WUP Stream abierto, misma red?)"),
+            "nopad": tr("No se encontró ningún GamePad (¿Stream abierto, misma red?)"),
             "closed": tr("Desconectado"),
         }.get(tag, " ".join(words))
         self.home.status.setText(text)
@@ -1451,6 +1457,7 @@ class MainWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    app.setDesktopFileName("wup-desktop")
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

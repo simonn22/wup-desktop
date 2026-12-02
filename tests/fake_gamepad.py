@@ -92,7 +92,7 @@ while True:
     if t > args.t_end:
         break
     if now - last_b > 0.3:
-        ann.sendto(b"B" + bytes(15), ("127.0.0.1", 50001)); last_b = now
+        ann.sendto(b"B\x03" + bytes(14), ("127.0.0.1", 50001)); last_b = now
     if state["peer"] and now >= next_i:
         if t < args.t_motion:
             f = [float(x) for x in [p for tt, p in poses if t >= tt][-1]]
@@ -110,7 +110,9 @@ while True:
             struct.pack_into("<h", rep, 15 + 2 * i, int(round(acc[i] * 8200)))
             v = int(round(gyr[i] * args.gyro_units + bias[i])) & 0xFFFFFF
             rep[21 + 3 * i:24 + 3 * i] = v.to_bytes(3, "little")
-        pkt = bytearray(136); pkt[0] = ord("I"); pkt[4] = 3; pkt[8:136] = rep
+        pkt = bytearray(136); pkt[0] = ord("I")
+        struct.pack_into("<H", pkt, 2, int((now % 0.0166833) * 997300))
+        pkt[4] = 3; pkt[8:136] = rep
         srv.sendto(bytes(pkt), state["peer"])
         next_i += 1 / 59.94
     time.sleep(0.002)

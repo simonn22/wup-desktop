@@ -6,29 +6,53 @@ set -e
 cd "$(dirname "$0")"
 HERE=$(pwd)
 
-# Dependencias (Fedora):
-#   sudo dnf install gcc make git nasm python3-gobject gstreamer1-plugins-base \
-#        gstreamer1-plugins-good pipewire-gstreamer xdg-desktop-portal-kde kscreen krfb \
-#        python3-pyside6          # <- solo para la interfaz grafica (o: pip install --user PySide6)
+# Dependencias:
+#   Fedora:
+#     sudo dnf install gcc make git nasm python3-gobject gstreamer1-plugins-base \
+#          gstreamer1-plugins-good pipewire-gstreamer python3-pyside6
+#     # Portal Wayland segun tu escritorio: xdg-desktop-portal-gnome | xdg-desktop-portal-kde
+#     #   | xdg-desktop-portal-hyprland | xdg-desktop-portal-wlr
+#     # Opcionales KDE: kscreen krfb  |  Opcionales X11: xrandr xinput xdotool
+#   Ubuntu / Debian:
+#     sudo apt install gcc make git nasm python3-gi gir1.2-gstreamer-1.0 \
+#          gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire \
+#          python3-pyside6.qtwidgets
+#   Arch Linux:
+#     sudo pacman -S gcc make git nasm python-gobject gst-plugins-base gst-plugins-good \
+#          gst-plugin-pipewire pyside6
 
-# Version de wup-stream con la que se ha desarrollado y probado este proyecto
-# (commit "WUP Stream 1.0.2"). Para otra:  WUP_STREAM_REF=<commit|etiqueta|rama> sh build.sh
-WUP_STREAM_URL=${WUP_STREAM_URL:-https://github.com/ravensclawx/wup-stream}
-WUP_STREAM_REF=${WUP_STREAM_REF:-790aef47a28146f01a535ab1afdc7990ddcb2dfb}
-if [ ! -d ../wup-stream ]; then
-    git clone "$WUP_STREAM_URL" ../wup-stream
-    git -C ../wup-stream checkout -q "$WUP_STREAM_REF"
+# Repositorio wup-homebrew (incluye libwupstream/).
+# Busca ../wup-homebrew o ../wup-homebrew-main; si no existe ninguno, lo clona en ../wup-homebrew.
+# Se puede personalizar con WUP_HOMEBREW=/ruta/a/wup-homebrew y/o WUP_HOMEBREW_REF=<commit|etiqueta|rama>.
+WUP_HOMEBREW_URL=${WUP_HOMEBREW_URL:-https://github.com/ravensclawx/wup-homebrew}
+WUP_HOMEBREW_REF=${WUP_HOMEBREW_REF:-}
+if [ -z "$WUP_HOMEBREW" ]; then
+    if [ -d ../wup-homebrew ]; then
+        WUP_HOMEBREW=../wup-homebrew
+    elif [ -d ../wup-homebrew-main ]; then
+        WUP_HOMEBREW=../wup-homebrew-main
+    else
+        WUP_HOMEBREW=../wup-homebrew
+    fi
 fi
-[ -f ../wup-stream/build/host/libwupstream.a ] || (cd ../wup-stream && sh host/build.sh)
+if [ ! -d "$WUP_HOMEBREW" ]; then
+    if [ -n "$WUP_HOMEBREW_REF" ]; then
+        git clone "$WUP_HOMEBREW_URL" "$WUP_HOMEBREW"
+        git -C "$WUP_HOMEBREW" checkout -q "$WUP_HOMEBREW_REF"
+    else
+        git clone --depth 1 "$WUP_HOMEBREW_URL" "$WUP_HOMEBREW"
+    fi
+fi
 
-HDR=$(find ../wup-stream/host -name wupstream.h | head -n1)
-[ -n "$HDR" ] || { echo "No encuentro wupstream.h en ../wup-stream/host"; exit 1; }
+WUP_LIB="$WUP_HOMEBREW/libwupstream"
+[ -f "$WUP_LIB/wupstream.h" ] || { echo "No encuentro wupstream.h en $WUP_LIB"; exit 1; }
+[ -f "$WUP_LIB/build/libwupstream.a" ] || (cd "$WUP_LIB" && sh build.sh)
 
 mkdir -p build
 CFLAGS=${CFLAGS:--O3 -flto -Wall -Wextra}
 gcc $CFLAGS -o build/desktop2pad backend/desktop2pad.c backend/inputs.c \
-    -Ibackend -I"$(dirname "$HDR")" \
-    -L../wup-stream/build/host -lwupstream -lpthread -lm
+    -Ibackend -I"$WUP_LIB" \
+    -L"$WUP_LIB/build" -lwupstream -lpthread -lm -ldl
 
 chmod +x bin/wup-desktop bin/wup-desktop-gui bin/wup-motion-check
 

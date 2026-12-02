@@ -74,8 +74,8 @@ BUILTIN_PRESETS = {
 MODES = {
     "monitor": "Monitor real",
     "window": "Ventana concreta (sin táctil)",
-    "virtual": "Monitor virtual de KDE (1080p reducido a 854×480)",
-    "native": "Monitor virtual 854×480 (experimental, krfb)",
+    "virtual": "Monitor virtual (portal / escritorio, reducido a 854×480)",
+    "native": "Monitor virtual nativo 854×480 (experimental)",
     "gamepad": "Solo mando (imagen fija en el GamePad)",
 }
 
@@ -111,7 +111,7 @@ class Config:
     accel_map: str = ""                 # mapa de ejes del acelerometro; vacio = el mismo que axis_map
     gyro_flip: str = ""                 # p. ej. "xz"
     accel_flip: str = ""
-    touch_output: str = ""              # salida de KWin para el tactil (vacio = automatico)
+    touch_output: str = ""              # salida/monitor para el tactil (vacio = automatico)
     extra: dict = field(default_factory=dict)
 
     def _apply_dict(self, data):

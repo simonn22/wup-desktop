@@ -2,7 +2,7 @@
  * Copyright (C) 2026 simonn22
  */
 /*
- * padmap.h: traduce wupstream_input_t (host/wupstream.h) -> pad_state_t.
+ * padmap.h: traduce wupstream_input_t (libwupstream/wupstream.h) -> pad_state_t.
  *
  * Datos tomados de la cabecera real:
  *   sticks   lx,ly,rx,ry: 0 en reposo, unos +-1100 a tope, derecha y arriba positivos

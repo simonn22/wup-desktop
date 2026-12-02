@@ -2,9 +2,26 @@
 
 🇬🇧 English · 🇪🇸 [Versión en español](README.es.md)
 
-Use a **Wii U GamePad as a second screen and as a PC controller** on Linux (KDE Plasma / Wayland).
-It is built on [wup-stream](https://github.com/ravensclawx/wup-stream), which handles the GamePad
+> [!WARNING]
+> **Experimental and untested branch (`universal-linux`):** the added support for GNOME, Hyprland, Sway,
+> wlroots/COSMIC and X11 **has not yet been tested on real machines** outside KDE Plasma / Wayland (unit-tested
+> only). Expect rough edges; if you hit an issue, please include the output of `./bin/wup-desktop --doctor`.
+
+Use a **Wii U GamePad as a second screen and as a PC controller** on Linux (**Wayland** and **X11**: KDE Plasma, GNOME, Hyprland, Sway, wlroots, XFCE, Cinnamon, etc.).
+It is built on `libwupstream` from [wup-homebrew](https://github.com/ravensclawx/wup-homebrew), which handles the GamePad
 protocol (H.264 video, audio and sensor reading).
+
+### Changes applied in this branch (`universal-linux`, experimental)
+
+- **Desktop environment abstraction (`wup_desktop/desktop.py`):** automatic detection of Wayland / X11 and desktop/compositor (KDE Plasma, GNOME/Ubuntu/Pop, Hyprland, Sway, COSMIC, wlroots, XFCE, Cinnamon, MATE, i3).
+- **Universal Wayland ScreenCast portal (`wup_desktop/cli.py`):** checks portal `version` (only sends `persist_mode`/`restore_token` on `>= 4`), negotiates `AvailableCursorModes`, and reports the recommended `xdg-desktop-portal-*` backend on D-Bus errors.
+- **GNOME (Wayland) support:** output enumeration via `org.gnome.Mutter.DisplayConfig` (with `gdctl` fallback), automatic touch mapping via GSettings (`org.gnome.desktop.peripherals.touchscreen`, restored on exit), and virtual monitors via the portal `VIRTUAL` source (with 854×480 caps negotiation in `--virtual-native`).
+- **Sway and Hyprland (Wayland) support:** output enumeration (`swaymsg` / `hyprctl`), automatic touch mapping, and automatic 854×480 headless virtual output creation/teardown (including automatic fallback when the portal does not expose `VIRTUAL`).
+- **Automatic touch mapping on real monitors:** matches portal stream `position`/`size` against compositor outputs.
+- **X11 support:** direct capture via GStreamer `ximagesrc`, monitor selection via `xrandr` (`--output NAME`), window picking via `xdotool`/`xwininfo`, and touch mapping via `xinput`.
+- **Audio fallback on PulseAudio-only systems:** falls back to `pulsesrc` using the default sink `.monitor` via `pactl` when `pipewiresrc` is unavailable.
+- **Diagnostics (`--doctor`), GUI and cleanup (`--cleanup`):** desktop-aware system checks, updated English/Spanish labels, `desktopFileName` for proper Wayland/GNOME window icons, and stale Hyprland headless output cleanup.
+- **Unit tests (`tests/test_desktop_env.py`):** covers environment detection, output/touch parsers, and geometry matching.
 
 - **Screen:** send a monitor, a window or an 854×480 virtual monitor to the GamePad.
 - **Virtual gamepad:** buttons, sticks and rumble as a controller for games and emulators.
@@ -18,25 +35,36 @@ protocol (H.264 video, audio and sensor reading).
 - **Interface in English and Spanish**, chosen from the selector at the top right of the window.
 
 > Unofficial project, not affiliated with Nintendo. "Wii U" and "GamePad" are Nintendo trademarks.
-> This repository contains no Nintendo code, firmware or keys. You need your own console with homebrew
-> and the **WUP Stream** app from wup-stream installed on it (see its README).
+> This repository contains no Nintendo code, firmware or keys. You need your own Wii U GamePad with
+> [wup-homebrew](https://github.com/ravensclawx/wup-homebrew) installed (its Homebrew Menu includes **Stream**; see its README).
 
 ## Requirements
 
-- A Wii U with homebrew and the WUP Stream app open, on the same network as the PC.
-- Linux with **KDE Plasma on Wayland** (developed and tested on Fedora).
+- A Wii U GamePad running wup-homebrew with **Stream** open (press **-** in the Homebrew Menu), on the same network as the PC.
+- **Linux with Wayland or X11**:
+  - **Wayland** (KDE Plasma, GNOME, Hyprland, Sway, COSMIC, wlroots): capture via `xdg-desktop-portal` + PipeWire (`pipewire-gstreamer`).
+    - Virtual monitor (`--virtual` / `--virtual-native`): KDE or GNOME portal, `krfb` on KDE, or headless outputs on Sway and Hyprland.
+    - Automatic touch-to-monitor mapping: KWin D-Bus (KDE), Mutter + GSettings (GNOME), `swaymsg` (Sway) and `hyprctl` (Hyprland).
+  - **X11** (GNOME X11, KDE X11, XFCE, Cinnamon, MATE, i3…): direct capture via `ximagesrc`, monitor selection via `xrandr`, touch mapping via `xinput` and window picking via `xdotool`/`xwininfo` (no virtual monitor).
 - To build: `gcc`, `make`, `git`, `nasm`.
-- To run: `python3-gobject`, `gstreamer1-plugins-base`, `gstreamer1-plugins-good`, `pipewire-gstreamer`,
-  `xdg-desktop-portal-kde`, `kscreen` and `krfb` (the latter only for `--virtual-native`).
-- Optional: `python3-pyside6` for the graphical interface, `pactl` (`pipewire-pulseaudio` /
-  `pulseaudio-utils`) for the virtual audio output, and `setpriv` (util-linux) so that `krfb` always dies with
-  the program.
+- To run: `python3-gobject`, `gstreamer1-plugins-base`, `gstreamer1-plugins-good`, `pipewire-gstreamer` (Wayland) and your desktop's portal backend (`xdg-desktop-portal-gnome`, `xdg-desktop-portal-kde`, `xdg-desktop-portal-hyprland` or `xdg-desktop-portal-wlr`).
+- Optional: `python3-pyside6` for the graphical interface, `pactl` (`pipewire-pulseaudio` / `pulseaudio-utils`) for the virtual audio output, `kscreen` + `krfb` + `setpriv` (KDE `--virtual-native`), `xrandr`/`xinput`/`xdotool` (X11).
 
 ```sh
-# Fedora
+# Fedora (Wayland: install your desktop's portal, e.g. xdg-desktop-portal-gnome or xdg-desktop-portal-kde)
 sudo dnf install gcc make git nasm python3-gobject gstreamer1-plugins-base gstreamer1-plugins-good \
-     pipewire-gstreamer xdg-desktop-portal-kde kscreen krfb python3-pyside6
+     pipewire-gstreamer xdg-desktop-portal-gnome python3-pyside6
+
+# Ubuntu / Debian
+sudo apt install gcc make git nasm python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
+     gstreamer1.0-plugins-good gstreamer1.0-pipewire xdg-desktop-portal-gnome pulseaudio-utils
+
+# Arch Linux
+sudo pacman -S gcc make git nasm python-gobject gst-plugins-base gst-plugins-good \
+     gst-plugin-pipewire pyside6
 ```
+
+Run `./bin/wup-desktop --doctor` at any time to check what is available on your desktop.
 
 ## Installation
 
@@ -46,8 +74,9 @@ cd wup-desktop
 sh build.sh
 ```
 
-`build.sh` downloads and builds `wup-stream` into `../wup-stream` (at the version this project was tested
-with; for another one: `WUP_STREAM_REF=<commit|tag> sh build.sh`), compiles `desktop2pad` and creates a
+`build.sh` uses a local `../wup-homebrew` or `../wup-homebrew-main` checkout (or clones `wup-homebrew` into
+`../wup-homebrew`; you can override with `WUP_HOMEBREW=/path/to/wup-homebrew` and/or
+`WUP_HOMEBREW_REF=<commit|tag|branch> sh build.sh`), builds `libwupstream`, compiles `desktop2pad` and creates a
 "WUP Desktop" entry in the application menu.
 
 For the virtual gamepad and touch screen (once only):
@@ -63,12 +92,12 @@ sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 
 ## Usage
 
-Open WUP Stream on the console and run:
+Open **Stream** on the GamePad (press **-** in the Homebrew Menu) and run:
 
 ```sh
 ./bin/wup-desktop-gui                 # graphical interface
-./bin/wup-desktop                     # real monitor (the KDE portal asks which one)
-./bin/wup-desktop --virtual           # KDE virtual monitor
+./bin/wup-desktop                     # real monitor (portal on Wayland; primary or --output on X11)
+./bin/wup-desktop --virtual           # virtual monitor (KDE, GNOME, Sway, Hyprland)
 ./bin/wup-desktop --window            # a specific window
 ./bin/wup-desktop --gamepad-only --image background.png   # gamepad only, with a still image on the GamePad
 ./bin/wup-desktop --gamepad-only --screen-off             # gamepad only, GamePad screen turned off
@@ -165,11 +194,12 @@ wup-desktop/
 │   ├── rumble.h              # Software PWM modulation for rumble
 │   └── ctrl.h                # Live Unix-socket control channel (apply settings without restart)
 ├── wup_desktop/              # Python package
-│   ├── cli.py                # Launcher: KDE portal capture + GStreamer & backend management
+│   ├── cli.py                # Launcher: Wayland portal / X11 capture + GStreamer & backend management
+│   ├── desktop.py            # Desktop detection, outputs, touch mapping & virtual monitors (KDE/GNOME/Sway/Hyprland/X11)
 │   ├── gui.py                # Graphical interface (PySide6)
 │   ├── i18n.py               # Interface languages: Spanish source, English dictionary
 │   ├── core.py               # Configuration, argument builder & telemetry parser
-│   ├── clean.py              # krfb / virtual audio sink lifecycle & single-instance lock
+│   ├── clean.py              # Virtual monitor / audio sink lifecycle & single-instance lock
 │   ├── doctor.py             # System diagnostics (--doctor) & audio/output discovery
 │   └── motion_check.py       # Motion calibration over DSU
 ├── bin/                      # Executable entrypoints (wup-desktop, wup-desktop-gui, wup-motion-check)
@@ -182,12 +212,12 @@ wup-desktop/
 
 - **"Opcion desconocida" (unknown option) at startup:** the binary is from an older version. Run `sh build.sh`.
 - **The virtual gamepad is not created:** the udev rule or the `uinput` module is missing (see Installation).
-- **The GamePad is not found:** open WUP Stream on the console and check that both are on the same network.
+- **The GamePad is not found:** open **Stream** on the GamePad (press **-** in the Homebrew Menu) and check that both are on the same network.
 - **Cemu thinks the GamePad is looking at the floor:** run `./bin/wup-motion-check` (see above).
 
 ## Credits and license
 
-- Based on **[wup-stream](https://github.com/ravensclawx/wup-stream)** by ravensclawx (GPL-3.0-or-later).
+- Based on `libwupstream` from **[wup-homebrew](https://github.com/ravensclawx/wup-homebrew)** by ravensclawx (GPL-3.0-or-later).
   `libwupstream` links x264 (GPL-2.0-or-later) with a GamePad patch.
 - Part of the code was written with the help of AI assistants (Gemini and Claude).
 
