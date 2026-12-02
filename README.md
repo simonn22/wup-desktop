@@ -8,7 +8,7 @@
 > only). Expect rough edges; if you hit an issue, please include the output of `./bin/wup-desktop --doctor`.
 
 Use a **Wii U GamePad as a second screen and as a PC controller** on Linux (**Wayland** and **X11**: KDE Plasma, GNOME, Hyprland, Sway, wlroots, XFCE, Cinnamon, etc.).
-It is built on [wup-stream](https://github.com/ravensclawx/wup-stream), which handles the GamePad
+It is built on `libwupstream` from [wup-homebrew](https://github.com/ravensclawx/wup-homebrew), which handles the GamePad
 protocol (H.264 video, audio and sensor reading).
 
 ### Changes applied in this branch (`universal-linux`, experimental)
@@ -35,12 +35,12 @@ protocol (H.264 video, audio and sensor reading).
 - **Interface in English and Spanish**, chosen from the selector at the top right of the window.
 
 > Unofficial project, not affiliated with Nintendo. "Wii U" and "GamePad" are Nintendo trademarks.
-> This repository contains no Nintendo code, firmware or keys. You need your own console with homebrew
-> and the **WUP Stream** app from wup-stream installed on it (see its README).
+> This repository contains no Nintendo code, firmware or keys. You need your own Wii U GamePad with
+> [wup-homebrew](https://github.com/ravensclawx/wup-homebrew) installed (its Homebrew Menu includes **Stream**; see its README).
 
 ## Requirements
 
-- A Wii U with homebrew and the WUP Stream app open, on the same network as the PC.
+- A Wii U GamePad running wup-homebrew with **Stream** open (press **-** in the Homebrew Menu), on the same network as the PC.
 - **Linux with Wayland or X11**:
   - **Wayland** (KDE Plasma, GNOME, Hyprland, Sway, COSMIC, wlroots): capture via `xdg-desktop-portal` + PipeWire (`pipewire-gstreamer`).
     - Virtual monitor (`--virtual` / `--virtual-native`): KDE or GNOME portal, `krfb` on KDE, or headless outputs on Sway and Hyprland.
@@ -74,8 +74,9 @@ cd wup-desktop
 sh build.sh
 ```
 
-`build.sh` downloads and builds `wup-stream` into `../wup-stream` (at the version this project was tested
-with; for another one: `WUP_STREAM_REF=<commit|tag> sh build.sh`), compiles `desktop2pad` and creates a
+`build.sh` uses a local `../wup-homebrew` or `../wup-homebrew-main` checkout (or clones `wup-homebrew` into
+`../wup-homebrew`; you can override with `WUP_HOMEBREW=/path/to/wup-homebrew` and/or
+`WUP_HOMEBREW_REF=<commit|tag|branch> sh build.sh`), builds `libwupstream`, compiles `desktop2pad` and creates a
 "WUP Desktop" entry in the application menu.
 
 For the virtual gamepad and touch screen (once only):
@@ -91,7 +92,7 @@ sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 
 ## Usage
 
-Open WUP Stream on the console and run:
+Open **Stream** on the GamePad (press **-** in the Homebrew Menu) and run:
 
 ```sh
 ./bin/wup-desktop-gui                 # graphical interface
@@ -211,12 +212,12 @@ wup-desktop/
 
 - **"Opcion desconocida" (unknown option) at startup:** the binary is from an older version. Run `sh build.sh`.
 - **The virtual gamepad is not created:** the udev rule or the `uinput` module is missing (see Installation).
-- **The GamePad is not found:** open WUP Stream on the console and check that both are on the same network.
+- **The GamePad is not found:** open **Stream** on the GamePad (press **-** in the Homebrew Menu) and check that both are on the same network.
 - **Cemu thinks the GamePad is looking at the floor:** run `./bin/wup-motion-check` (see above).
 
 ## Credits and license
 
-- Based on **[wup-stream](https://github.com/ravensclawx/wup-stream)** by ravensclawx (GPL-3.0-or-later).
+- Based on `libwupstream` from **[wup-homebrew](https://github.com/ravensclawx/wup-homebrew)** by ravensclawx (GPL-3.0-or-later).
   `libwupstream` links x264 (GPL-2.0-or-later) with a GamePad patch.
 - Part of the code was written with the help of AI assistants (Gemini and Claude).
 

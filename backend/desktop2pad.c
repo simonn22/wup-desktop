@@ -392,11 +392,11 @@ int main(int argc, char **argv)
 
     while (!stop && !eof) {
         if (!said_searching) {
-            fprintf(stderr, "Buscando un GamePad (abre WUP Stream en el Homebrew Menu)...\n");
+            fprintf(stderr, "Buscando un GamePad (pulsa - para abrir Stream en el Homebrew Menu)...\n");
             printf("S searching\n");
             said_searching = 1;
         }
-        wupstream *pad = wupstream_open(NULL, reconnect ? 3000 : 30000);
+        wupstream *pad = wupstream_open(NULL, reconnect ? 3000 : 30000, "WUP Desktop");
         if (!pad) {
             if (!reconnect) {
                 fprintf(stderr, "No se encontro ningun GamePad en la red.\n");

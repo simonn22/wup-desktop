@@ -1393,9 +1393,9 @@ class MainWindow(QMainWindow):
         text = {
             "connected": tr("Conectado al GamePad"),
             "calibrated": tr("Conectado · giroscopio calibrado"),
-            "searching": tr("Buscando el GamePad… (abre WUP Stream en el Homebrew Menu)"),
+            "searching": tr("Buscando el GamePad… (pulsa - para abrir Stream en el Homebrew Menu)"),
             "lost": tr("Conexión perdida · reconectando…"),
-            "nopad": tr("No se encontró ningún GamePad (¿WUP Stream abierto, misma red?)"),
+            "nopad": tr("No se encontró ningún GamePad (¿Stream abierto, misma red?)"),
             "closed": tr("Desconectado"),
         }.get(tag, " ".join(words))
         self.home.status.setText(text)

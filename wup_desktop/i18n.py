@@ -311,12 +311,12 @@ EN = {
         'Connected to the GamePad',
     'Conectado · giroscopio calibrado':
         'Connected · gyroscope calibrated',
-    'Buscando el GamePad… (abre WUP Stream en el Homebrew Menu)':
-        'Looking for the GamePad… (open WUP Stream in the Homebrew Menu)',
+    'Buscando el GamePad… (pulsa - para abrir Stream en el Homebrew Menu)':
+        'Looking for the GamePad… (press - to open Stream in the Homebrew Menu)',
     'Conexión perdida · reconectando…':
         'Connection lost · reconnecting…',
-    'No se encontró ningún GamePad (¿WUP Stream abierto, misma red?)':
-        'No GamePad found (is WUP Stream open, on the same network?)',
+    'No se encontró ningún GamePad (¿Stream abierto, misma red?)':
+        'No GamePad found (is Stream open, on the same network?)',
     'Desconectado':
         'Disconnected',
     'Buscando el GamePad…':
