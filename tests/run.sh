@@ -17,6 +17,7 @@ echo; echo "== vibracion PWM";          cc -Wall -Wextra -Ibackend -o "$TMP/t3" 
 echo; echo "== control en vivo";        cc -Wall -Wextra -Ibackend -o "$TMP/t4" tests/test_ctrl.c && "$TMP/t4"
 echo; echo "== calibracion de movimiento (autoprueba)"; python3 bin/wup-motion-check --selftest
 echo; echo "== logica core y diagnostico"; python3 tests/test_core.py
+echo; echo "== soporte multi-escritorio (Wayland/GNOME/KDE/Sway/Hyprland/X11)"; python3 tests/test_desktop_env.py
 echo; echo "== traduccion de la interfaz (sin PySide6)"; python3 tests/test_i18n.py
 echo; echo "== sintaxis de los scripts Python"
 python3 -m py_compile bin/wup-desktop bin/wup-desktop-gui bin/wup-motion-check wup_desktop/*.py

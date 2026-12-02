@@ -6,10 +6,20 @@ set -e
 cd "$(dirname "$0")"
 HERE=$(pwd)
 
-# Dependencias (Fedora):
-#   sudo dnf install gcc make git nasm python3-gobject gstreamer1-plugins-base \
-#        gstreamer1-plugins-good pipewire-gstreamer xdg-desktop-portal-kde kscreen krfb \
-#        python3-pyside6          # <- solo para la interfaz grafica (o: pip install --user PySide6)
+# Dependencias:
+#   Fedora:
+#     sudo dnf install gcc make git nasm python3-gobject gstreamer1-plugins-base \
+#          gstreamer1-plugins-good pipewire-gstreamer python3-pyside6
+#     # Portal Wayland segun tu escritorio: xdg-desktop-portal-gnome | xdg-desktop-portal-kde
+#     #   | xdg-desktop-portal-hyprland | xdg-desktop-portal-wlr
+#     # Opcionales KDE: kscreen krfb  |  Opcionales X11: xrandr xinput xdotool
+#   Ubuntu / Debian:
+#     sudo apt install gcc make git nasm python3-gi gir1.2-gstreamer-1.0 \
+#          gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pipewire \
+#          python3-pyside6.qtwidgets
+#   Arch Linux:
+#     sudo pacman -S gcc make git nasm python-gobject gst-plugins-base gst-plugins-good \
+#          gst-plugin-pipewire pyside6
 
 # Version de wup-stream con la que se ha desarrollado y probado este proyecto
 # (commit "WUP Stream 1.0.2"). Para otra:  WUP_STREAM_REF=<commit|etiqueta|rama> sh build.sh

@@ -2,9 +2,27 @@
 
 🇬🇧 [English version](README.md) · 🇪🇸 Español
 
-Usa el **GamePad de una Wii U como segunda pantalla y como mando del PC**, en Linux (KDE Plasma / Wayland).
+> [!WARNING]
+> **Rama experimental y no comprobada (`universal-linux`):** el soporte añadido para GNOME, Hyprland, Sway,
+> wlroots/COSMIC y X11 **todavía no se ha probado en equipos reales** fuera de KDE Plasma / Wayland (solo ha pasado
+> pruebas unitarias). Puede contener errores; si encuentras alguno, compártelo junto a la salida de
+> `./bin/wup-desktop --doctor`.
+
+Usa el **GamePad de una Wii U como segunda pantalla y como mando del PC**, en Linux (**Wayland** y **X11**: KDE Plasma, GNOME, Hyprland, Sway, wlroots, XFCE, Cinnamon, etc.).
 Está construido sobre [wup-stream](https://github.com/ravensclawx/wup-stream), que se encarga del protocolo
 con el GamePad (vídeo H.264, audio y lectura de sensores).
+
+### Cambios aplicados en esta rama (`universal-linux`, experimental)
+
+- **Abstracción de entorno gráfico (`wup_desktop/desktop.py`):** detección automática de Wayland / X11 y del escritorio/compositor (KDE Plasma, GNOME/Ubuntu/Pop, Hyprland, Sway, COSMIC, wlroots, XFCE, Cinnamon, MATE, i3).
+- **Portal ScreenCast Wayland universal (`wup_desktop/cli.py`):** negociación de `version` (solo envía `persist_mode`/`restore_token` si `>= 4`), `AvailableCursorModes` y mensajes claros con el paquete `xdg-desktop-portal-*` recomendado para cada escritorio.
+- **Soporte GNOME (Wayland):** enumeración de salidas por `org.gnome.Mutter.DisplayConfig` (con respaldo `gdctl`), asignación automática del táctil vía GSettings (`org.gnome.desktop.peripherals.touchscreen`, restaurando el valor anterior al salir) y soporte de monitor virtual vía portal `VIRTUAL` (con negociación de 854×480 en `--virtual-native`).
+- **Soporte Sway y Hyprland (Wayland):** enumeración de salidas (`swaymsg` / `hyprctl`), asignación automática del táctil y creación/limpieza automática de monitores virtuales headless 854×480 (también cuando el portal no anuncia `VIRTUAL`).
+- **Emparejamiento automático de táctil en monitores reales:** usa la geometría (`position`/`size`) del stream del portal para detectar qué monitor se eligió.
+- **Soporte X11:** captura directa con GStreamer `ximagesrc`, selección de monitor con `xrandr` (`--output NOMBRE`), selección de ventana con `xdotool`/`xwininfo` y asignación del táctil con `xinput`.
+- **Audio en sistemas sin PipeWire:** respaldo automático a `pulsesrc` usando el `.monitor` de la salida predeterminada vía `pactl`.
+- **Diagnóstico (`--doctor`), GUI y limpieza (`--cleanup`):** comprobaciones adaptadas al escritorio detectado, etiquetas multi-escritorio en español/inglés, `desktopFileName` para el icono en Wayland/GNOME y limpieza de salidas headless huérfanas de Hyprland.
+- **Pruebas unitarias (`tests/test_desktop_env.py`):** cobertura de detección de entornos, parsers de salidas/táctil y emparejamiento de geometría.
 
 - **Pantalla:** manda al GamePad un monitor, una ventana o un monitor virtual de 854×480.
 - **Mando virtual:** botones, sticks y vibración como mando para juegos y emuladores.
@@ -24,18 +42,30 @@ con el GamePad (vídeo H.264, audio y lectura de sensores).
 ## Requisitos
 
 - Una Wii U con homebrew y la app WUP Stream abierta, en la misma red que el PC.
-- Linux con **KDE Plasma sobre Wayland** (desarrollado y probado en Fedora).
+- **Linux con Wayland o X11**:
+  - **Wayland** (KDE Plasma, GNOME, Hyprland, Sway, COSMIC, wlroots): captura por `xdg-desktop-portal` + PipeWire (`pipewire-gstreamer`).
+    - Monitor virtual (`--virtual` / `--virtual-native`): portal de KDE o GNOME, `krfb` en KDE, o salida headless en Sway y Hyprland.
+    - Táctil automático al monitor: KWin D-Bus (KDE), Mutter + GSettings (GNOME), `swaymsg` (Sway) y `hyprctl` (Hyprland).
+  - **X11** (GNOME X11, KDE X11, XFCE, Cinnamon, MATE, i3…): captura directa con `ximagesrc`, selección de monitor con `xrandr`, táctil con `xinput` y ventana con `xdotool`/`xwininfo` (sin monitor virtual).
 - Para compilar: `gcc`, `make`, `git`, `nasm`.
-- Para ejecutar: `python3-gobject`, `gstreamer1-plugins-base`, `gstreamer1-plugins-good`,
-  `pipewire-gstreamer`, `xdg-desktop-portal-kde`, `kscreen` y `krfb` (este último solo para `--virtual-native`).
-- Opcional: `python3-pyside6` para la interfaz gráfica, `pactl` (`pipewire-pulseaudio` / `pulseaudio-utils`)
-  para la salida de audio virtual, y `setpriv` (util-linux) para que `krfb` muera siempre con el programa.
+- Para ejecutar: `python3-gobject`, `gstreamer1-plugins-base`, `gstreamer1-plugins-good`, `pipewire-gstreamer` (Wayland) y el portal de tu escritorio (`xdg-desktop-portal-gnome`, `xdg-desktop-portal-kde`, `xdg-desktop-portal-hyprland` o `xdg-desktop-portal-wlr`).
+- Opcional: `python3-pyside6` para la interfaz gráfica, `pactl` (`pipewire-pulseaudio` / `pulseaudio-utils`) para la salida de audio virtual, `kscreen` + `krfb` + `setpriv` (KDE `--virtual-native`), `xrandr`/`xinput`/`xdotool` (X11).
 
 ```sh
-# Fedora
+# Fedora (Wayland: añade el portal de tu escritorio, p. ej. xdg-desktop-portal-gnome o xdg-desktop-portal-kde)
 sudo dnf install gcc make git nasm python3-gobject gstreamer1-plugins-base gstreamer1-plugins-good \
-     pipewire-gstreamer xdg-desktop-portal-kde kscreen krfb python3-pyside6
+     pipewire-gstreamer xdg-desktop-portal-gnome python3-pyside6
+
+# Ubuntu / Debian
+sudo apt install gcc make git nasm python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
+     gstreamer1.0-plugins-good gstreamer1.0-pipewire xdg-desktop-portal-gnome pulseaudio-utils
+
+# Arch Linux
+sudo pacman -S gcc make git nasm python-gobject gst-plugins-base gst-plugins-good \
+     gst-plugin-pipewire pyside6
 ```
+
+Puedes comprobar qué está disponible en tu escritorio en cualquier momento con `./bin/wup-desktop --doctor`.
 
 ## Instalación
 
@@ -66,8 +96,8 @@ Abre WUP Stream en la consola y lanza:
 
 ```sh
 ./bin/wup-desktop-gui                 # interfaz gráfica
-./bin/wup-desktop                     # monitor real (el portal de KDE pregunta cuál)
-./bin/wup-desktop --virtual           # monitor virtual de KDE
+./bin/wup-desktop                     # monitor real (portal en Wayland; monitor primario o --output en X11)
+./bin/wup-desktop --virtual           # monitor virtual (KDE, GNOME, Sway, Hyprland)
 ./bin/wup-desktop --window            # una ventana concreta
 ./bin/wup-desktop --gamepad-only --image fondo.png   # solo mando, con una imagen fija en el GamePad
 ./bin/wup-desktop --gamepad-only --screen-off        # solo mando, con la pantalla del GamePad apagada
@@ -163,11 +193,12 @@ wup-desktop/
 │   ├── rumble.h              # Modulación PWM por software para la vibración
 │   └── ctrl.h                # Canal de control en vivo por socket Unix (ajustes sin reiniciar)
 ├── wup_desktop/              # Paquete Python
-│   ├── cli.py                # Lanzador: portal KDE + GStreamer y gestión del backend
+│   ├── cli.py                # Lanzador: portal Wayland / X11 + GStreamer y gestión del backend
+│   ├── desktop.py            # Detección de escritorio, salidas, táctil y monitor virtual (KDE/GNOME/Sway/Hyprland/X11)
 │   ├── gui.py                # Interfaz gráfica (PySide6)
 │   ├── i18n.py               # Idiomas de la interfaz (español de origen, inglés en diccionario)
 │   ├── core.py               # Configuración, argumentos y parser de telemetría
-│   ├── clean.py              # Ciclo de vida de krfb, salida de audio virtual y bloqueo único
+│   ├── clean.py              # Limpieza de monitores virtuales, salida de audio virtual y bloqueo único
 │   ├── doctor.py             # Diagnóstico del sistema (--doctor) y enumeración de audio/salidas
 │   └── motion_check.py       # Calibración del movimiento por DSU
 ├── bin/                      # Comandos ejecutables (wup-desktop, wup-desktop-gui, wup-motion-check)
