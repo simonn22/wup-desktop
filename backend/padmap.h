@@ -83,6 +83,9 @@ static inline void pad_from_lib(const wupstream_input_t *in, pad_state_t *s,
         s->gyro[i]  = (in->gyro[i] - gyro_bias[i]) * gyro_dps_per_unit;
         s->accel[i] = in->accel[i] * ACCEL_TO_G;
     }
+    s->battery  = in->battery;
+    s->charging = in->charging ? 1 : 0;
+    s->plugged  = in->plugged ? 1 : 0;
 }
 
 #endif

@@ -105,8 +105,10 @@ EN = {
         'Make it the default output for the duration of the session',
     'Fuente concreta:':
         'Specific source:',
-    '(vacío = la salida predeterminada; ver «pactl list short sources»)':
-        '(empty = the default output; see “pactl list short sources”)',
+    '(Salida predeterminada)':
+        '(Default output)',
+    'Actualizar':
+        'Refresh',
     'Entradas':
         'Inputs',
     'Crear mando virtual, giroscopio (servidor DSU) y táctil':
@@ -143,10 +145,74 @@ EN = {
         '60 Hz (classic)',
     'Frecuencia entrada / DSU:':
         'Input / DSU rate:',
+    'Modulación PWM de la vibración del GamePad (0 % la desactiva).':
+        'Software PWM modulation for GamePad rumble (0% disables it).',
+    'Intensidad vibración:':
+        'Rumble strength:',
+    '(Automático)':
+        '(Automatic)',
+    'Salida del táctil:':
+        'Touch output:',
     'Iniciar':
         'Start',
     'Detener':
         'Stop',
+    'Comprobar sistema':
+        'Check system',
+    'Comprobando el sistema…':
+        'Checking system…',
+    'No se pudo ejecutar el diagnóstico ({err}).':
+        'Could not run diagnostics ({err}).',
+    'Batería: —':
+        'Battery: —',
+    'Batería: {pct} % (cargando)':
+        'Battery: {pct}% (charging)',
+    'Batería: {pct} % (enchufado)':
+        'Battery: {pct}% (plugged in)',
+    'Batería: {pct} %':
+        'Battery: {pct}%',
+    'Brillo:':
+        'Brightness:',
+    'Apagar pantalla':
+        'Turn screen off',
+    'Encender pantalla':
+        'Turn screen on',
+    'Probar vibración':
+        'Test rumble',
+    'Aviso: batería baja en el GamePad ({pct} %).':
+        'Warning: GamePad battery is low ({pct}%).',
+    'Asistente de calibración de movimiento':
+        'Motion calibration wizard',
+    'Corregir también los ejes del giroscopio (--fix-gyro)':
+        'Also fix gyroscope axes (--fix-gyro)',
+    'Por defecto solo corrige el acelerómetro y afina la escala; márcalo si el giroscopio también tiene los ejes cambiados.':
+        'By default it only fixes the accelerometer and refines the scale; check this if the gyroscope axes are also swapped.',
+    'Este asistente mide 3 posturas quietas (~2 s cada una) y 12 s de giros suaves por DSU para calcular automáticamente el mapa de ejes y la escala.\n\nSi el GamePad no está conectado todavía, se iniciará automáticamente en modo solo mando.':
+        'This wizard measures 3 still poses (~2 s each) and 12 s of gentle rotations over DSU to automatically calculate the axis map and scale.\n\nIf the GamePad is not connected yet, it will start automatically in gamepad-only mode.',
+    'Iniciar asistente':
+        'Start wizard',
+    'Aplicar y guardar':
+        'Apply and save',
+    'Cerrar':
+        'Close',
+    'Postura 1/3: pon el GamePad plano sobre la mesa, boca arriba (pantalla hacia el techo). Quieto ~2 s…':
+        'Pose 1/3: place the GamePad flat on a table, face up (screen facing the ceiling). Hold still ~2 s…',
+    'Postura 2/3: pon el GamePad vertical, con el borde SUPERIOR (L/R y ZL/ZR) apuntando al techo. Quieto ~2 s…':
+        'Pose 2/3: hold the GamePad upright, with the TOP edge (L/R and ZL/ZR) pointing to the ceiling. Hold still ~2 s…',
+    'Postura 3/3: pon el GamePad vertical, con el borde IZQUIERDO apuntando al techo. Quieto ~2 s…':
+        'Pose 3/3: hold the GamePad upright, with the LEFT edge pointing to the ceiling. Hold still ~2 s…',
+    'Esperando datos DSU del GamePad…':
+        'Waiting for DSU data from the GamePad…',
+    'No llegan datos DSU. Comprueba que el GamePad esté conectado y con el mando virtual activo.':
+        'No DSU data received. Check that the GamePad is connected and virtual input is enabled.',
+    'No se detectó una postura estable. Sujeta el GamePad quieto y vuelve a intentarlo.':
+        'Could not detect a stable pose. Hold the GamePad steady and try again.',
+    'Ahora gira el GamePad con suavidad en todas direcciones (cabecear, girar, inclinar) durante 12 s…':
+        'Now gently rotate the GamePad in all directions (pitch, yaw, roll) for 12 s…',
+    'Calibración completada.\nEjes giro: {gmap} (invertir: {gf}) · Escala: {scale:.1f}\nEjes acelerómetro: {amap} (invertir: {af})\nError medio de gravedad: {err:.2f} g':
+        'Calibration complete.\nGyro axes: {gmap} (invert: {gf}) · Scale: {scale:.1f}\nAccelerometer axes: {amap} (invert: {af})\nMean gravity error: {err:.2f} g',
+    'Asistente automático (3 posturas + giros)…':
+        'Auto wizard (3 poses + rotations)…',
     'Detenido':
         'Stopped',
     'Imagen para el GamePad':
@@ -183,8 +249,8 @@ EN = {
         'Pad axis for each rotation:',
     'El acelerómetro usa el mismo mapa que el giroscopio':
         'The accelerometer uses the same map as the gyroscope',
-    'Desmárcalo si arreglaste el giro permutando ejes y la gravedad sale torcida (p. ej. CEMU cree que miras al suelo): el acelerómetro del pad puede tener otro orden de ejes. wup-motion-check.py calcula este mapa.':
-        "Uncheck it if you fixed the rotation by permuting axes and gravity comes out skewed (e.g. Cemu thinks you are looking at the floor): the pad's accelerometer can have a different axis order. wup-motion-check.py works this map out.",
+    'Desmárcalo si arreglaste el giro permutando ejes y la gravedad sale torcida (p. ej. CEMU cree que miras al suelo): el acelerómetro del pad puede tener otro orden de ejes. bin/wup-motion-check calcula este mapa.':
+        "Uncheck it if you fixed the rotation by permuting axes and gravity comes out skewed (e.g. Cemu thinks you are looking at the floor): the pad's accelerometer can have a different axis order. bin/wup-motion-check works this map out.",
     'acel {axis} ←':
         'accel {axis} ←',
     'Eje del pad para cada eje del acelerómetro:':
@@ -215,6 +281,8 @@ EN = {
         'Each rotation (pitch, yaw, roll) must come from a different pad axis.',
     'Guardado.':
         'Saved.',
+    'Guardado y aplicado en vivo.':
+        'Saved and applied live.',
     'Inicio':
         'Home',
     'Mando':

@@ -8,7 +8,7 @@ WUP Desktop (GUI): abre y configura wup-desktop sin tocar la terminal.
   Mando        monitor en vivo: sticks, tactil, botones y giroscopio
   Giroscopio   medidor de giro, calculo de la escala, ejes y zona muerta
 
-La GUI no toca el codigo que captura/envia: lanza wup-desktop.py como proceso aparte y lee
+La GUI no toca el codigo que captura/envia: lanza bin/wup-desktop como proceso aparte y lee
 las lineas "T ..." (entrada del pad) y "S ..." (estado) que imprime desktop2pad.
 
 Dependencias: PySide6 (sudo dnf install python3-pyside6, o pip install --user PySide6)
@@ -18,19 +18,21 @@ GPL-3.0-or-later
 """
 import os
 import sys
+import threading
 import time
 
-from PySide6.QtCore import QPointF, QProcess, QRectF, Qt, QTimer, Signal, QObject
+from PySide6.QtCore import QEvent, QPointF, QProcess, QRectF, Qt, QTimer, Signal, QObject
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
-    QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
-    QPushButton, QRadioButton, QTabWidget, QVBoxLayout, QWidget,
+    QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
+    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
+    QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSpinBox, QTabWidget,
+    QVBoxLayout, QWidget,
 )
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from wup_desktop import ROOT, core as wupcore, i18n  # noqa: E402
+from wup_desktop import ROOT, core as wupcore, doctor as wupdoctor, i18n, motion_check  # noqa: E402
 from wup_desktop.i18n import tr  # noqa: E402
 
 LAUNCHER = os.path.join(ROOT, "bin", "wup-desktop")
@@ -43,7 +45,7 @@ STICK_MAX = 1100.0
 # ------------------------------------------------------------------ backend
 
 class Backend(QObject):
-    """Ejecuta wup-desktop.py y traduce su salida en senales."""
+    """Ejecuta bin/wup-desktop y traduce su salida en senales."""
     log = Signal(str)
     telemetry_batch = Signal(list)
     status = Signal(list)
@@ -293,9 +295,16 @@ class HomeTab(QWidget):
         sl.addWidget(self.audio_sink_default)
         arow = QHBoxLayout()
         arow.addWidget(QLabel(tr("Fuente concreta:")))
-        self.audio_device = QLineEdit(cfg.audio_device)
-        self.audio_device.setPlaceholderText(tr("(vacío = la salida predeterminada; ver «pactl list short sources»)"))
+        self.audio_device = QComboBox()
+        self.audio_device.setEditable(True)
+        self.audio_device.addItem(tr("(Salida predeterminada)"), "")
+        if cfg.audio_device:
+            self.audio_device.addItem(cfg.audio_device, cfg.audio_device)
+            self.audio_device.setCurrentIndex(1)
+        self.audio_refresh = QPushButton(tr("Actualizar"))
+        self.audio_refresh.clicked.connect(self._refresh_audio_sources)
         arow.addWidget(self.audio_device, 1)
+        arow.addWidget(self.audio_refresh)
         sl.addLayout(arow)
         lay.addWidget(snd)
 
@@ -350,6 +359,25 @@ class HomeTab(QWidget):
             self._input_hz_values.index(cfg.input_hz) if cfg.input_hz in self._input_hz_values else 0
         )
         form.addRow(tr("Frecuencia entrada / DSU:"), self.input_hz)
+        self.rumble_strength = QSpinBox()
+        self.rumble_strength.setRange(0, 100)
+        self.rumble_strength.setSingleStep(10)
+        self.rumble_strength.setSuffix(" %")
+        self.rumble_strength.setValue(max(0, min(100, int(cfg.rumble_strength))))
+        self.rumble_strength.setToolTip(tr("Modulación PWM de la vibración del GamePad (0 % la desactiva)."))
+        form.addRow(tr("Intensidad vibración:"), self.rumble_strength)
+        trow = QHBoxLayout()
+        self.touch_output = QComboBox()
+        self.touch_output.setEditable(True)
+        self.touch_output.addItem(tr("(Automático)"), "")
+        if cfg.touch_output:
+            self.touch_output.addItem(cfg.touch_output, cfg.touch_output)
+            self.touch_output.setCurrentIndex(1)
+        self.touch_refresh = QPushButton(tr("Actualizar"))
+        self.touch_refresh.clicked.connect(self._refresh_outputs)
+        trow.addWidget(self.touch_output, 1)
+        trow.addWidget(self.touch_refresh)
+        form.addRow(tr("Salida del táctil:"), trow)
         ol.addLayout(form)
         lay.addWidget(opts)
 
@@ -359,11 +387,38 @@ class HomeTab(QWidget):
         self.stop_btn = QPushButton(tr("Detener"))
         self.stop_btn.clicked.connect(win.backend.stop)
         self.stop_btn.setEnabled(False)
+        self.doctor_btn = QPushButton(tr("Comprobar sistema"))
+        self.doctor_btn.clicked.connect(self._run_doctor)
+        self._doctor_proc = None
         self.status = QLabel(tr("Detenido"))
         bar.addWidget(self.start_btn)
         bar.addWidget(self.stop_btn)
+        bar.addWidget(self.doctor_btn)
         bar.addWidget(self.status, 1)
         lay.addLayout(bar)
+
+        live = QHBoxLayout()
+        self._syncing_live = False
+        self._screen_is_off = False
+        self.battery_lbl = QLabel(tr("Batería: —"))
+        self.brightness = QSpinBox()
+        self.brightness.setRange(1, 6)
+        self.brightness.setValue(3)
+        self.brightness.setEnabled(False)
+        self.brightness.valueChanged.connect(self._on_brightness_changed)
+        self.screen_btn = QPushButton(tr("Apagar pantalla"))
+        self.screen_btn.setEnabled(False)
+        self.screen_btn.clicked.connect(lambda: wupcore.send_ctrl("screen toggle"))
+        self.pulse_btn = QPushButton(tr("Probar vibración"))
+        self.pulse_btn.setEnabled(False)
+        self.pulse_btn.clicked.connect(lambda: wupcore.send_ctrl("rumble-pulse"))
+        live.addWidget(self.battery_lbl)
+        live.addStretch(1)
+        live.addWidget(QLabel(tr("Brillo:")))
+        live.addWidget(self.brightness)
+        live.addWidget(self.screen_btn)
+        live.addWidget(self.pulse_btn)
+        lay.addLayout(live)
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
@@ -371,9 +426,127 @@ class HomeTab(QWidget):
         lay.addWidget(self.log, 1)
         for rb in self.modes.values():
             rb.toggled.connect(self._update_enabled)
-        for cb in (self.audio, self.audio_sink, self.use_input, self.desktop, self.screen_off):
+        for cb in (self.audio, self.audio_sink, self.use_input, self.use_touch, self.desktop, self.screen_off):
             cb.toggled.connect(self._update_enabled)
+        self.stick_deadzone.valueChanged.connect(self._push_live_inputs)
+        self.rumble_strength.valueChanged.connect(self._push_live_inputs)
+        self.abxy.currentIndexChanged.connect(self._push_live_inputs)
         self._update_enabled()
+        QTimer.singleShot(0, self._refresh_all_devices)
+
+    def _on_brightness_changed(self, value):
+        if self._syncing_live or not self.win.pad_connected:
+            return
+        wupcore.send_ctrl(f"backlight {int(value)}")
+
+    def _push_live_inputs(self, *_):
+        if not self.win.pad_connected:
+            return
+        dz = self.stick_deadzone.value() / 100.0
+        strength = int(self.rumble_strength.value())
+        letters = 1 if self.abxy.currentIndex() == 1 else 0
+        self.win.cfg.stick_deadzone = dz
+        self.win.cfg.rumble_strength = strength
+        self.win.cfg.abxy_letters = bool(letters)
+        wupcore.send_ctrl(f"stick-deadzone {dz:g}\nrumble-strength {strength}\nabxy-letters {letters}")
+
+    def set_pad_connected(self, connected):
+        self.brightness.setEnabled(connected)
+        self.screen_btn.setEnabled(connected)
+        self.pulse_btn.setEnabled(connected)
+        if not connected:
+            self._screen_is_off = False
+            self.battery_lbl.setText(tr("Batería: —"))
+            self.screen_btn.setText(tr("Apagar pantalla"))
+
+    def update_battery(self, info):
+        pct = info["battery"]
+        if pct < 0:
+            self.battery_lbl.setText(tr("Batería: —"))
+        elif info["charging"]:
+            self.battery_lbl.setText(tr("Batería: {pct} % (cargando)").format(pct=pct))
+        elif info["plugged"] and pct >= 95:
+            self.battery_lbl.setText(tr("Batería: {pct} % (enchufado)").format(pct=pct))
+        else:
+            self.battery_lbl.setText(tr("Batería: {pct} %").format(pct=pct))
+        self._syncing_live = True
+        try:
+            if 1 <= info["backlight"] <= 6:
+                self.brightness.setValue(info["backlight"])
+            self._screen_is_off = info["screen_off"]
+            self.screen_btn.setText(tr("Encender pantalla") if self._screen_is_off else tr("Apagar pantalla"))
+        finally:
+            self._syncing_live = False
+
+    def _refresh_all_devices(self):
+        self._refresh_audio_sources()
+        self._refresh_outputs()
+
+    def _combo_value(self, combo, default_label):
+        text = combo.currentText()
+        if not isinstance(text, str):
+            return ""
+        idx = combo.currentIndex()
+        if isinstance(idx, int) and idx >= 0 and combo.itemText(idx) == text:
+            data = combo.currentData()
+            return data if isinstance(data, str) else ""
+        stripped = text.strip()
+        return "" if stripped == default_label else stripped
+
+    def _refresh_audio_sources(self):
+        want = self._combo_value(self.audio_device, tr("(Salida predeterminada)"))
+        self.audio_device.clear()
+        self.audio_device.addItem(tr("(Salida predeterminada)"), "")
+        for name, desc in wupdoctor.list_audio_sources():
+            label = f"{desc} ({name})" if desc != name else name
+            self.audio_device.addItem(label, name)
+        if want:
+            idx = self.audio_device.findData(want)
+            if isinstance(idx, int) and idx >= 0:
+                self.audio_device.setCurrentIndex(idx)
+            else:
+                self.audio_device.addItem(want, want)
+                self.audio_device.setCurrentIndex(self.audio_device.count() - 1)
+
+    def _refresh_outputs(self):
+        want = self._combo_value(self.touch_output, tr("(Automático)"))
+        self.touch_output.clear()
+        self.touch_output.addItem(tr("(Automático)"), "")
+        for name in wupdoctor.list_outputs():
+            self.touch_output.addItem(name, name)
+        if want:
+            idx = self.touch_output.findData(want)
+            if isinstance(idx, int) and idx >= 0:
+                self.touch_output.setCurrentIndex(idx)
+            else:
+                self.touch_output.addItem(want, want)
+                self.touch_output.setCurrentIndex(self.touch_output.count() - 1)
+
+    def _run_doctor(self):
+        if self._doctor_proc is not None and self._doctor_proc.state() != QProcess.ProcessState.NotRunning:
+            return
+        self.doctor_btn.setEnabled(False)
+        self.append_log(tr("Comprobando el sistema…"))
+        proc = QProcess(self)
+        self._doctor_proc = proc
+
+        def _done(*_):
+            out = bytes(proc.readAllStandardOutput()).decode(errors="replace").strip()
+            err = bytes(proc.readAllStandardError()).decode(errors="replace").strip()
+            if out:
+                self.append_log(out)
+            if err:
+                self.append_log(err)
+            self.doctor_btn.setEnabled(True)
+
+        def _err(e):
+            if e == QProcess.ProcessError.FailedToStart:
+                self.append_log(tr("No se pudo ejecutar el diagnóstico ({err}).").format(err=PYTHON))
+                self.doctor_btn.setEnabled(True)
+
+        proc.finished.connect(_done)
+        proc.errorOccurred.connect(_err)
+        proc.start(PYTHON, [LAUNCHER, "--doctor"])
 
     def _update_enabled(self, *_):
         gp = self.modes["gamepad"].isChecked()
@@ -381,16 +554,26 @@ class HomeTab(QWidget):
         self.screen_off.setEnabled(gp)
         for wdg in (self.image, self.browse, self.clear):
             wdg.setEnabled(gp and not self.screen_off.isChecked())
-        self.audio.setEnabled(not gp)
-        self.audio_sink.setEnabled(not gp and self.audio.isChecked())
-        self.audio_sink_default.setEnabled(not gp and self.audio.isChecked() and self.audio_sink.isChecked())
-        self.audio_device.setEnabled(not gp and self.audio.isChecked() and not self.audio_sink.isChecked())
-        self.desktop.setEnabled(self.use_input.isChecked())
-        self.desktop_key.setEnabled(self.use_input.isChecked() and self.desktop.isChecked())
-        self.input_hz.setEnabled(self.use_input.isChecked())
+        self.audio.setEnabled(True)
+        self.audio_sink.setEnabled(self.audio.isChecked())
+        self.audio_sink_default.setEnabled(self.audio.isChecked() and self.audio_sink.isChecked())
+        audio_dev_on = self.audio.isChecked() and not self.audio_sink.isChecked()
+        self.audio_device.setEnabled(audio_dev_on)
+        self.audio_refresh.setEnabled(audio_dev_on)
+        inp = self.use_input.isChecked()
+        self.desktop.setEnabled(inp)
+        self.desktop_key.setEnabled(inp and self.desktop.isChecked())
+        self.input_hz.setEnabled(inp)
+        self.rumble_strength.setEnabled(inp)
+        self.rumble.setEnabled(inp)
+        self.abxy.setEnabled(inp)
+        self.stick_deadzone.setEnabled(inp)
         if win_mode:
             self.use_touch.setChecked(False)
-        self.use_touch.setEnabled(not (gp or win_mode))
+        self.use_touch.setEnabled(inp and not (gp or win_mode))
+        touch_out_on = inp and self.use_touch.isChecked() and not (gp or win_mode)
+        self.touch_output.setEnabled(touch_out_on)
+        self.touch_refresh.setEnabled(touch_out_on)
         self.remember_source.setEnabled(not (gp or win_mode))
         self.hw_scale.setEnabled(not gp)
 
@@ -418,9 +601,11 @@ class HomeTab(QWidget):
         cfg.audio = self.audio.isChecked()
         cfg.audio_sink = self.audio_sink.isChecked()
         cfg.audio_sink_default = self.audio_sink_default.isChecked()
-        cfg.audio_device = self.audio_device.text().strip()
+        cfg.audio_device = self._combo_value(self.audio_device, tr("(Salida predeterminada)"))
         cfg.abxy_letters = self.abxy.currentIndex() == 1
         cfg.stick_deadzone = self.stick_deadzone.value() / 100.0
+        cfg.rumble_strength = int(self.rumble_strength.value())
+        cfg.touch_output = self._combo_value(self.touch_output, tr("(Automático)"))
 
     def append_log(self, text):
         self.log.appendPlainText(text)
@@ -428,6 +613,180 @@ class HomeTab(QWidget):
     def set_running(self, running):
         self.start_btn.setEnabled(not running)
         self.stop_btn.setEnabled(running)
+
+
+class _WizardSignals(QObject):
+    step = Signal(str, int)
+    done = Signal(bool, str, dict)
+
+
+class MotionWizardDialog(QDialog):
+    """Asistente grafico paso a paso sobre el algoritmo de wup-motion-check."""
+
+    def __init__(self, win, gyro_tab):
+        super().__init__(win)
+        self.win = win
+        self.gyro_tab = gyro_tab
+        self.setWindowTitle(tr("Asistente de calibración de movimiento"))
+        self.resize(540, 320)
+        self._cancel = threading.Event()
+        self._worker = None
+        self._result = None
+        self._sig = _WizardSignals(self)
+        self._sig.step.connect(self._on_step)
+        self._sig.done.connect(self._on_done)
+
+        lay = QVBoxLayout(self)
+        self.fix_gyro = QCheckBox(tr("Corregir también los ejes del giroscopio (--fix-gyro)"))
+        self.fix_gyro.setToolTip(
+            tr("Por defecto solo corrige el acelerómetro y afina la escala; márcalo si el giroscopio "
+               "también tiene los ejes cambiados."))
+        lay.addWidget(self.fix_gyro)
+
+        self.prompt = QLabel(
+            tr("Este asistente mide 3 posturas quietas (~2 s cada una) y 12 s de giros suaves por DSU "
+               "para calcular automáticamente el mapa de ejes y la escala.\n\n"
+               "Si el GamePad no está conectado todavía, se iniciará automáticamente en modo solo mando."))
+        self.prompt.setWordWrap(True)
+        lay.addWidget(self.prompt, 1)
+
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        self.progress.setValue(0)
+        lay.addWidget(self.progress)
+
+        btns = QHBoxLayout()
+        self.start_btn = QPushButton(tr("Iniciar asistente"))
+        self.start_btn.clicked.connect(self._start)
+        self.apply_btn = QPushButton(tr("Aplicar y guardar"))
+        self.apply_btn.setEnabled(False)
+        self.apply_btn.clicked.connect(self._apply)
+        self.close_btn = QPushButton(tr("Cerrar"))
+        self.close_btn.clicked.connect(self.reject)
+        btns.addWidget(self.start_btn)
+        btns.addWidget(self.apply_btn)
+        btns.addStretch(1)
+        btns.addWidget(self.close_btn)
+        lay.addLayout(btns)
+
+    def _start(self):
+        if self._worker is not None and self._worker.is_alive():
+            return
+        self._cancel.clear()
+        self._result = None
+        self.apply_btn.setEnabled(False)
+        self.start_btn.setEnabled(False)
+        self.fix_gyro.setEnabled(False)
+        self.progress.setValue(0)
+        self.win.ensure_backend()
+
+        cfg = self.win.cfg
+        gmap = cfg.axis_map if len(cfg.axis_map) == 3 else "xyz"
+        cur = dict(
+            gmap=gmap,
+            amap=cfg.accel_map if len(cfg.accel_map) == 3 else gmap,
+            af=cfg.accel_flip,
+            gf=cfg.gyro_flip,
+            scale=float(cfg.gyro_scale),
+        )
+        fix_gyro = self.fix_gyro.isChecked()
+        self._worker = threading.Thread(target=self._run, args=(cur, fix_gyro), daemon=True)
+        self._worker.start()
+
+    def _run(self, cur, fix_gyro):
+        dsu = motion_check.Dsu()
+        cancel = self._cancel.is_set
+        pose_texts = [
+            tr("Postura 1/3: pon el GamePad plano sobre la mesa, boca arriba (pantalla hacia el techo). Quieto ~2 s…"),
+            tr("Postura 2/3: pon el GamePad vertical, con el borde SUPERIOR (L/R y ZL/ZR) apuntando al techo. Quieto ~2 s…"),
+            tr("Postura 3/3: pon el GamePad vertical, con el borde IZQUIERDO apuntando al techo. Quieto ~2 s…"),
+        ]
+        try:
+            self._sig.step.emit(tr("Esperando datos DSU del GamePad…"), 0)
+            if not motion_check.wait_first(dsu, timeout=20.0, cancel_check=cancel):
+                if not cancel():
+                    self._sig.done.emit(False, tr("No llegan datos DSU. Comprueba que el GamePad esté conectado y con el mando virtual activo."), {})
+                return
+
+            means, prev = [], None
+            for idx, text in enumerate(pose_texts):
+                self._sig.step.emit(text, 0)
+                m = motion_check.capture_pose(
+                    dsu, prev, timeout=90.0, cancel_check=cancel,
+                    on_progress=lambda f, t=text: self._sig.step.emit(t, int(f * 100)),
+                )
+                if cancel():
+                    return
+                if m is None:
+                    self._sig.done.emit(False, tr("No se detectó una postura estable. Sujeta el GamePad quieto y vuelve a intentarlo."), {})
+                    return
+                means.append(m)
+                prev = m
+
+            move_msg = tr("Ahora gira el GamePad con suavidad en todas direcciones (cabecear, girar, inclinar) durante 12 s…")
+            self._sig.step.emit(move_msg, 0)
+            time.sleep(0.8)
+            if cancel():
+                return
+            motion = motion_check.capture_motion(
+                dsu, 12.0, cancel_check=cancel, quiet=True,
+                on_progress=lambda f: self._sig.step.emit(move_msg, int(f * 100)),
+            )
+            if cancel() or motion is None:
+                return
+
+            notes = []
+            res = motion_check.analyse(means, motion, cur, fix_gyro=fix_gyro, say=lambda s="": notes.append(s))
+            if not res.get("ok"):
+                self._sig.done.emit(False, "\n".join(notes).strip(), res)
+                return
+
+            summary = tr(
+                "Calibración completada.\n"
+                "Ejes giro: {gmap} (invertir: {gf}) · Escala: {scale:.1f}\n"
+                "Ejes acelerómetro: {amap} (invertir: {af})\n"
+                "Error medio de gravedad: {err:.2f} g"
+            ).format(
+                gmap=res["axis_map"], gf=res["gyro_flip"] or "—", scale=res["gyro_scale"],
+                amap=res["accel_map"], af=res["accel_flip"] or "—", err=res.get("accel_err", 0.0),
+            )
+            self._sig.done.emit(True, summary, res)
+        finally:
+            dsu.close()
+
+    def _on_step(self, text, pct):
+        self.prompt.setText(text)
+        self.progress.setValue(max(0, min(100, pct)))
+
+    def _on_done(self, ok, summary, res):
+        self.prompt.setText(summary)
+        self.progress.setValue(100 if ok else 0)
+        self.start_btn.setEnabled(True)
+        self.fix_gyro.setEnabled(True)
+        self._result = res if ok else None
+        self.apply_btn.setEnabled(ok)
+
+    def _apply(self):
+        if not self._result:
+            return
+        res = self._result
+        cfg = self.win.cfg
+        cfg.axis_map = res["axis_map"]
+        cfg.accel_map = "" if res["accel_map"] == res["axis_map"] else res["accel_map"]
+        cfg.accel_flip = res["accel_flip"]
+        cfg.gyro_flip = res["gyro_flip"]
+        cfg.gyro_scale = round(float(res["gyro_scale"]), 1)
+        self.gyro_tab.load_from_cfg()
+        self.gyro_tab.apply()
+        self.accept()
+
+    def reject(self):
+        self._cancel.set()
+        super().reject()
+
+    def closeEvent(self, event):
+        self._cancel.set()
+        super().closeEvent(event)
 
 
 class GyroTab(QWidget):
@@ -454,8 +813,11 @@ class GyroTab(QWidget):
         top = QHBoxLayout()
         self.connect_btn = QPushButton(tr("Conectar el GamePad solo para calibrar"))
         self.connect_btn.clicked.connect(win.ensure_backend)
+        self.wizard_btn = QPushButton(tr("Asistente automático (3 posturas + giros)…"))
+        self.wizard_btn.clicked.connect(self._open_wizard)
         self.bias_lbl = QLabel(tr("Sesgo: sin datos"))
         top.addWidget(self.connect_btn)
+        top.addWidget(self.wizard_btn)
         top.addWidget(self.bias_lbl, 1)
         lay.addLayout(top)
 
@@ -515,7 +877,7 @@ class GyroTab(QWidget):
         self.accel_same = QCheckBox(tr("El acelerómetro usa el mismo mapa que el giroscopio"))
         self.accel_same.setToolTip(tr("Desmárcalo si arreglaste el giro permutando ejes y la gravedad sale torcida "
                                    "(p. ej. CEMU cree que miras al suelo): el acelerómetro del pad puede tener "
-                                   "otro orden de ejes. wup-motion-check.py calcula este mapa."))
+                                   "otro orden de ejes. bin/wup-motion-check calcula este mapa."))
         self.accel_same.setChecked(len(cfg.accel_map) != 3)
         f.addRow(self.accel_same)
         amaprow = QHBoxLayout()
@@ -589,6 +951,24 @@ class GyroTab(QWidget):
         for cb in self.accel_boxes:
             cb.setEnabled(not self.accel_same.isChecked())
 
+    def _open_wizard(self):
+        dlg = MotionWizardDialog(self.win, self)
+        dlg.exec()
+
+    def load_from_cfg(self):
+        cfg = self.win.cfg
+        self.scale.setValue(cfg.gyro_scale)
+        self.dead.setValue(cfg.gyro_deadzone)
+        for i, cb in enumerate(self.map_boxes):
+            cb.setCurrentText(cfg.axis_map[i] if len(cfg.axis_map) == 3 else "xyz"[i])
+        self.accel_same.setChecked(len(cfg.accel_map) != 3)
+        for i, cb in enumerate(self.accel_boxes):
+            cb.setCurrentText(cfg.accel_map[i] if len(cfg.accel_map) == 3 else "xyz"[i])
+        self._accel_map_enabled()
+        for ax in "xyz":
+            self.gflip[ax].setChecked(ax in cfg.gyro_flip)
+            self.aflip[ax].setChecked(ax in cfg.accel_flip)
+
     def apply(self):
         amap = "".join(cb.currentText() for cb in self.map_boxes)
         acmap = "" if self.accel_same.isChecked() else "".join(cb.currentText() for cb in self.accel_boxes)
@@ -608,8 +988,14 @@ class GyroTab(QWidget):
         cfg.gyro_flip = "".join(ax for ax in "xyz" if self.gflip[ax].isChecked())
         cfg.accel_flip = "".join(ax for ax in "xyz" if self.aflip[ax].isChecked())
         cfg.save()
-        self.result.setText(tr("Guardado."))
-        self.win.restart_if_running()
+        if self.win.backend.running:
+            if wupcore.send_live_config(cfg):
+                self.result.setText(tr("Guardado y aplicado en vivo."))
+                return
+            self.result.setText(tr("Guardado."))
+            self.win.restart_if_running()
+        else:
+            self.result.setText(tr("Guardado."))
 
 
 # ------------------------------------------------------------- ventana
@@ -624,6 +1010,8 @@ class MainWindow(QMainWindow):
         self.backend = Backend(self)
         self._restart_forced = None
         self._last_sample = None
+        self.pad_connected = False
+        self._low_batt_warned = False
 
         self.home = HomeTab(self)
         self.pad_view = PadView()
@@ -658,17 +1046,26 @@ class MainWindow(QMainWindow):
                 self, i18n.tr_in(code, "Idioma"),
                 i18n.tr_in(code, "El idioma cambiará la próxima vez que abras la aplicación."))
 
+    def _want_telemetry(self):
+        return (self.isVisible() and not self.isMinimized()
+                and self.tabs.currentWidget() in (self.pad_view, self.gyro))
+
+    def _sync_telemetry(self):
+        if self.pad_connected:
+            wupcore.send_ctrl("telemetry 1" if self._want_telemetry() else "telemetry 0")
+
     # -- control del backend
     def start_clicked(self):
         self.home.collect()
         self.cfg.save()
-        self.backend.start(wupcore.build_args(self.cfg), False)
+        self.backend.start(wupcore.build_args(self.cfg, telemetry=self._want_telemetry()), False)
 
     def ensure_backend(self):
         """Para calibrar hace falta el pad conectado: si no hay nada en marcha, solo mando."""
         if not self.backend.running:
             self.home.collect()
-            self.backend.start(wupcore.build_args(self.cfg, force_gamepad=True), True)
+            self.backend.start(wupcore.build_args(self.cfg, telemetry=self._want_telemetry(),
+                                                  force_gamepad=True), True)
 
     def restart_if_running(self):
         if not self.backend.running:
@@ -680,7 +1077,13 @@ class MainWindow(QMainWindow):
             self.backend.stop()
 
     # -- senales del backend
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._sync_telemetry()
+
     def _on_tab_changed(self, _index):
+        self._sync_telemetry()
         if self._last_sample is None:
             return
         cur = self.tabs.currentWidget()
@@ -701,6 +1104,18 @@ class MainWindow(QMainWindow):
             self.gyro.on_samples(samples)
 
     def _on_status(self, words):
+        batt = wupcore.parse_battery_status(words)
+        if batt is not None:
+            self.home.update_battery(batt)
+            pct = batt["battery"]
+            if 0 <= pct <= 15 and not batt["charging"]:
+                if not self._low_batt_warned:
+                    self._low_batt_warned = True
+                    self.home.append_log(tr("Aviso: batería baja en el GamePad ({pct} %).").format(pct=pct))
+            elif pct >= 25 or batt["charging"]:
+                self._low_batt_warned = False
+            return
+        tag = words[0] if words else ""
         text = {
             "connected": tr("Conectado al GamePad"),
             "calibrated": tr("Conectado · giroscopio calibrado"),
@@ -708,9 +1123,16 @@ class MainWindow(QMainWindow):
             "lost": tr("Conexión perdida · reconectando…"),
             "nopad": tr("No se encontró ningún GamePad (¿WUP Stream abierto, misma red?)"),
             "closed": tr("Desconectado"),
-        }.get(words[0] if words else "", " ".join(words))
+        }.get(tag, " ".join(words))
         self.home.status.setText(text)
-        if words and words[0] in ("lost", "searching"):      # sin pad no hay lectura que dibujar
+        if tag in ("connected", "calibrated"):
+            self.pad_connected = True
+            self.home.set_pad_connected(True)
+            self._sync_telemetry()
+        elif tag in ("lost", "searching", "nopad", "closed"):
+            self.pad_connected = False
+            self._low_batt_warned = False
+            self.home.set_pad_connected(False)
             self._last_sample = None
             self.pad_view.sample = None
             if self.tabs.currentWidget() is self.pad_view:
@@ -721,6 +1143,9 @@ class MainWindow(QMainWindow):
         if running:
             self.home.status.setText(tr("Buscando el GamePad…"))
         else:
+            self.pad_connected = False
+            self._low_batt_warned = False
+            self.home.set_pad_connected(False)
             self._last_sample = None
             self.pad_view.sample = None
             if self.tabs.currentWidget() is self.pad_view:
@@ -729,7 +1154,7 @@ class MainWindow(QMainWindow):
                 forced, self._restart_forced = self._restart_forced, None
                 self.home.collect()
                 QTimer.singleShot(600, lambda: self.backend.start(
-                    wupcore.build_args(self.cfg, force_gamepad=forced), forced))
+                    wupcore.build_args(self.cfg, telemetry=self._want_telemetry(), force_gamepad=forced), forced))
             else:
                 self.home.status.setText(tr("Detenido"))
 

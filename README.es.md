@@ -79,8 +79,10 @@ Combinaciones habituales:
 ```sh
 ./bin/wup-desktop --virtual --audio                       # con audio (suena también en el PC)
 ./bin/wup-desktop --virtual --audio-sink --audio-sink-default   # el audio va solo al GamePad
+./bin/wup-desktop --gamepad-only --screen-off --audio-sink --audio-sink-default  # mando + auriculares en el pad
 ./bin/wup-desktop --virtual --desktop-controls            # con controles de escritorio
 ./bin/wup-desktop --virtual --hw-scale                    # escalado por GPU (VA-API) con respaldo a CPU
+./bin/wup-desktop --doctor                                # diagnóstico del sistema (uinput, GStreamer, firewall...)
 ```
 
 La interfaz sigue por defecto el idioma del sistema (español o inglés). Cámbialo con el selector de arriba a la
@@ -155,13 +157,16 @@ wup-desktop/
 │   ├── inputs.c, inputs.h    # Mando, táctil y teclado virtuales (uinput) + servidor DSU
 │   ├── padmap.h              # Normalización de sticks, táctil y sensores
 │   ├── audiopipe.h           # Anillo de audio con ritmo de 800,8 muestras/frame
-│   └── desktop.h             # Lógica de los controles de escritorio
+│   ├── desktop.h             # Lógica de los controles de escritorio
+│   ├── rumble.h              # Modulación PWM por software para la vibración
+│   └── ctrl.h                # Canal de control en vivo por socket Unix (ajustes sin reiniciar)
 ├── wup_desktop/              # Paquete Python
 │   ├── cli.py                # Lanzador: portal KDE + GStreamer y gestión del backend
 │   ├── gui.py                # Interfaz gráfica (PySide6)
 │   ├── i18n.py               # Idiomas de la interfaz (español de origen, inglés en diccionario)
 │   ├── core.py               # Configuración, argumentos y parser de telemetría
 │   ├── clean.py              # Ciclo de vida de krfb, salida de audio virtual y bloqueo único
+│   ├── doctor.py             # Diagnóstico del sistema (--doctor) y enumeración de audio/salidas
 │   └── motion_check.py       # Calibración del movimiento por DSU
 ├── bin/                      # Comandos ejecutables (wup-desktop, wup-desktop-gui, wup-motion-check)
 ├── config/                   # defaults.json y regla udev (99-wup-uinput.rules)
@@ -174,7 +179,7 @@ wup-desktop/
 - **«Opción desconocida» al arrancar:** el binario es de una versión anterior. Ejecuta `sh build.sh`.
 - **No se crea el mando virtual:** falta la regla udev o el módulo `uinput` (ver Instalación).
 - **No encuentra el GamePad:** abre WUP Stream en la consola y comprueba que estáis en la misma red.
-- **CEMU cree que el GamePad mira al suelo:** ejecuta `wup-motion-check.py` (ver arriba).
+- **CEMU cree que el GamePad mira al suelo:** ejecuta `./bin/wup-motion-check` (ver arriba).
 
 ## Créditos y licencia
 

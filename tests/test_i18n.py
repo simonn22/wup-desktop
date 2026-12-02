@@ -144,7 +144,8 @@ def run_window(lang):
         json.dump({"language": lang}, f)
     REC.clear()
     win = gui.MainWindow()
-    for st in (["connected"], ["calibrated", "1"], ["searching"], ["lost"], ["nopad"], ["closed"]):
+    for st in (["connected"], ["calibrated", "1"], ["battery", "80", "1", "1", "4", "0"],
+               ["battery", "12", "0", "0", "3", "1"], ["searching"], ["lost"], ["nopad"], ["closed"]):
         win._on_status(st)
     win._on_state(True)
     win._on_state(False)

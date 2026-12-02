@@ -28,6 +28,7 @@
  *   --no-touch           no crear la pantalla tactil virtual
  *   --abxy-letters       A/B/X/Y segun las letras impresas (por defecto: posiciones Xbox)
  *   --stick-deadzone D   zona muerta radial de los sticks de 0.0 a 0.9 (por defecto 0.08)
+ *   --rumble-strength N  intensidad de vibracion PWM de 0 a 100% (por defecto 100; 0 = apagada)
  *   --touch-info RUTA    escribe ahi el "eventN" del tactil virtual
  * Giroscopio:
  *   --gyro-scale N       unidades crudas por grado/segundo (por defecto 131)
@@ -40,6 +41,7 @@
  *   --accel-flip XYZ     lo mismo para el acelerometro
  * Diagnostico:
  *   --telemetry          imprime en stdout una linea "T ..." por frame (la usa la GUI)
+ *   --ctrl-sock RUTA     socket Unix datagrama para cambiar ajustes en vivo (ver ctrl.h)
  *   --rumble-test        al conectar, hace vibrar el GamePad 3 veces (prueba del motor)
  *   --debug-input        imprime los campos de entrada ~5 veces por segundo en stderr
  *   --gyro-test          imprime los grados girados (A pone a cero) para afinar la escala
@@ -60,6 +62,7 @@
 #include "padmap.h"
 #include "audiopipe.h"
 #include "desktop.h"
+#include "ctrl.h"
 
 #define W 854
 #define H 480
@@ -247,9 +250,10 @@ int main(int argc, char **argv)
 {
     int use_input = 1, use_touch = 1, letters = 0, debug = 0, gyro_test = 0, no_video = 0, telemetry = 0;
     int rumble_test = 0, audio_fd = -1, debug_audio = 0, reconnect = 1, desktop = 0, screen_off = 0;
-    int pix_fmt = WUPSTREAM_RGBA, input_hz = 180;
+    int pix_fmt = WUPSTREAM_RGBA, input_hz = 180, rumble_strength = 100;
     uint32_t desktop_mod = WUPSTREAM_TV;
     const char *gyro_flip = NULL, *accel_flip = NULL, *touch_info = NULL, *image_path = NULL;
+    const char *ctrl_sock = NULL;
     int axis_map[3] = { 0, 1, 2 }, accel_map[3] = { 0, 1, 2 }, have_accel_map = 0;
     float gyro_sign[3] = { 1.0f, 1.0f, 1.0f }, accel_sign[3] = { 1.0f, 1.0f, 1.0f };
     float gyro_dps_per_unit = GYRO_TO_DPS, gyro_deadzone = 0.8f, stick_deadzone = 0.08f;
@@ -301,6 +305,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--gyro-flip") && i + 1 < argc) gyro_flip = argv[++i];
         else if (!strcmp(argv[i], "--accel-flip") && i + 1 < argc) accel_flip = argv[++i];
         else if (!strcmp(argv[i], "--touch-info") && i + 1 < argc) touch_info = argv[++i];
+        else if (!strcmp(argv[i], "--ctrl-sock") && i + 1 < argc) ctrl_sock = argv[++i];
         else if (!strcmp(argv[i], "--pixel-format") && i + 1 < argc) {
             const char *pf = argv[++i];
             if (!strcmp(pf, "rgba")) pix_fmt = WUPSTREAM_RGBA;
@@ -312,11 +317,32 @@ int main(int argc, char **argv)
             if (input_hz < 30) input_hz = 30;
             if (input_hz > 250) input_hz = 250;
         }
+        else if (!strcmp(argv[i], "--rumble-strength") && i + 1 < argc) {
+            rumble_strength = atoi(argv[++i]);
+            if (rumble_strength < 0) rumble_strength = 0;
+            if (rumble_strength > 100) rumble_strength = 100;
+        }
         else { fprintf(stderr, "Opcion desconocida: %s\n", argv[i]); return 2; }
     }
 
     parse_flip_signs(gyro_sign, gyro_flip);
     parse_flip_signs(accel_sign, accel_flip);
+
+    ctrl_state_t ctrl = {
+        .stick_deadzone = stick_deadzone,
+        .gyro_dps_per_unit = gyro_dps_per_unit,
+        .gyro_deadzone = gyro_deadzone,
+        .axis_map = { axis_map[0], axis_map[1], axis_map[2] },
+        .accel_map = { accel_map[0], accel_map[1], accel_map[2] },
+        .have_accel_map = have_accel_map,
+        .gyro_sign = { gyro_sign[0], gyro_sign[1], gyro_sign[2] },
+        .accel_sign = { accel_sign[0], accel_sign[1], accel_sign[2] },
+        .abxy_letters = letters,
+        .rumble_strength = rumble_strength,
+        .telemetry = telemetry,
+        .req_screen = -1,
+    };
+    int ctrl_fd = ctrl_open(ctrl_sock);
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGINT, on_signal);
@@ -373,7 +399,8 @@ int main(int argc, char **argv)
 
         if (!sessions) {                    /* los dispositivos virtuales se crean una vez y sobreviven */
             if (use_input) {
-                inputs_init(letters, touch_info, use_touch);
+                inputs_set_rumble_strength(ctrl.rumble_strength);
+                inputs_init(ctrl.abxy_letters, touch_info, use_touch);
                 if (desktop && inputs_enable_desktop() == 0) {
                     desk_init(&desk, desktop_mod, desk_key, desk_bl, &dctx);
                     desk_on = 1;
@@ -406,7 +433,9 @@ int main(int argc, char **argv)
         float bias[3] = { 0, 0, 0 };
         double session_t0 = now_s(), prev_t = session_t0, acc_deg[3] = { 0, 0, 0 }, acc_raw[3] = { 0, 0, 0 };
         double next_audio_t = session_t0, next_telem_t = session_t0, last_debug_t = session_t0 - 1.0;
+        double pulse_until = 0.0, last_batt_t = -100.0;
         int last_rumble = 0;
+        int last_batt = -2, last_chg = -1, last_plug = -1, last_bl = -1, last_off = -1;
         struct timespec next_tick;
         clock_gettime(CLOCK_MONOTONIC, &next_tick);
         pad_state_t last_st;
@@ -444,6 +473,48 @@ int main(int argc, char **argv)
                 fprintf(stderr, "Pantalla del GamePad apagada.\n");
             }
 
+            if (ctrl_poll(ctrl_fd, &ctrl) > 0) {
+                if (ctrl.req_abxy) {
+                    if (use_input) inputs_set_abxy_letters(ctrl.abxy_letters);
+                    ctrl.req_abxy = 0;
+                }
+                if (ctrl.req_rumble_strength) {
+                    if (use_input) inputs_set_rumble_strength(ctrl.rumble_strength);
+                    ctrl.req_rumble_strength = 0;
+                }
+                if (ctrl.req_backlight > 0) {
+                    dctx.backlight = ctrl.req_backlight;
+                    dctx.off = 0;
+                    pending_off = 0;
+                    wupstream_backlight(pad, dctx.backlight, 0);
+                    ctrl.req_backlight = 0;
+                }
+                if (ctrl.req_screen >= 0) {
+                    if (ctrl.req_screen == 2) dctx.off = !dctx.off;
+                    else dctx.off = (ctrl.req_screen == 0) ? 1 : 0;
+                    pending_off = 0;
+                    wupstream_backlight(pad, dctx.off ? 0 : dctx.backlight, 0);
+                    ctrl.req_screen = -1;
+                }
+                if (ctrl.req_rumble_pulse) {
+                    pulse_until = t + 0.25;
+                    ctrl.req_rumble_pulse = 0;
+                }
+            }
+
+            {
+                int chg = in.charging ? 1 : 0, plug = in.plugged ? 1 : 0;
+                int batt_moved = (last_batt == -2) || (in.battery < 0 && last_batt >= 0) ||
+                                 (in.battery >= 0 && last_batt < 0) || abs(in.battery - last_batt) >= 2 ||
+                                 (in.battery <= 15 && in.battery != last_batt);
+                if (batt_moved || chg != last_chg || plug != last_plug ||
+                    dctx.backlight != last_bl || dctx.off != last_off || (t - last_batt_t >= 15.0)) {
+                    printf("S battery %d %d %d %d %d\n", in.battery, chg, plug, dctx.backlight, dctx.off);
+                    last_batt = in.battery; last_chg = chg; last_plug = plug;
+                    last_bl = dctx.backlight; last_off = dctx.off; last_batt_t = t;
+                }
+            }
+
             int near = 1;
             for (int i = 0; i < 3; i++) {
                 float centre = calibrated ? bias[i] : 0.0f;
@@ -478,7 +549,7 @@ int main(int argc, char **argv)
                 for (int i = 0; i < 3; i++) {
                     double g = in.gyro[i] - bias[i];
                     acc_raw[i] += g * dt;
-                    acc_deg[i] += g * gyro_dps_per_unit * dt;
+                    acc_deg[i] += g * ctrl.gyro_dps_per_unit * dt;
                 }
                 if (t - last_debug_t >= 0.2) {
                     last_debug_t = t;
@@ -491,24 +562,25 @@ int main(int argc, char **argv)
                 wupstream_input_t eff = in;
                 if (desk_on) eff.buttons &= ~desk_update(&desk, in.buttons, t);
                 pad_state_t st;
-                pad_from_lib(&eff, &st, bias, gyro_dps_per_unit, stick_deadzone);
+                pad_from_lib(&eff, &st, bias, ctrl.gyro_dps_per_unit, ctrl.stick_deadzone);
                 for (int i = 0; i < 3; i++)
-                    if (!calibrated || (st.gyro[i] < gyro_deadzone && st.gyro[i] > -gyro_deadzone)) st.gyro[i] = 0;
-                remap_and_flip(st.gyro, axis_map, gyro_sign);
-                remap_and_flip(st.accel, have_accel_map ? accel_map : axis_map, accel_sign);
+                    if (!calibrated || (st.gyro[i] < ctrl.gyro_deadzone && st.gyro[i] > -ctrl.gyro_deadzone)) st.gyro[i] = 0;
+                remap_and_flip(st.gyro, ctrl.axis_map, ctrl.gyro_sign);
+                remap_and_flip(st.accel, ctrl.have_accel_map ? ctrl.accel_map : ctrl.axis_map, ctrl.accel_sign);
                 inputs_update(&st);
                 last_st = st;
             }
-            /* Vibracion: la piden los juegos (mando virtual) o la prueba de arranque */
+            /* Vibracion: la piden los juegos (mando virtual), la prueba de arranque o un pulso en vivo */
             {
                 int want = use_input ? inputs_rumble() : 0;
                 if (rumble_test) {              /* 3 pulsos de ~0,3 s separados ~0,5 s, desde 0,5 s */
                     double el = t - session_t0;
                     if (el >= 0.5 && el < 0.5 + 3.0 * 0.8 && fmod(el - 0.5, 0.8) < 0.3) want = 1;
                 }
+                if (t < pulse_until) want = 1;
                 if (want != last_rumble) { wupstream_rumble(pad, want); last_rumble = want; }
             }
-            if (telemetry && t >= next_telem_t) {
+            if (ctrl.telemetry && t >= next_telem_t) {
                 next_telem_t += 1.0 / 60.0;
                 if (t - next_telem_t > 0.1) next_telem_t = t + 1.0 / 60.0;
                 printf("T %lld %05x %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
@@ -570,6 +642,7 @@ int main(int argc, char **argv)
 
         /* fin de la conexion: dejar todo en reposo para que no se quede nada "pulsado" */
         dctx.pad = NULL;
+        if (dctx.off) { wupstream_backlight(pad, dctx.backlight, 0); dctx.off = 0; }
         if (last_rumble) wupstream_rumble(pad, 0);
         if (use_input) {        /* en reposo, pero conservando la gravedad: acel (0,0,0) rompe la fusion de CEMU */
             pad_state_t idle;
@@ -583,6 +656,7 @@ int main(int argc, char **argv)
         printf("S lost\n");
     }
 
+    ctrl_close(ctrl_fd, ctrl_sock);
     if (use_input) inputs_close();
     printf("S closed\n");
     return 0;

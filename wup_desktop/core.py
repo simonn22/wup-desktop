@@ -5,8 +5,8 @@ wupcore: lógica de wup-desktop independiente de Qt (se puede probar sin interfa
 
   - Config: carga/guarda ~/.config/wup-desktop/config.json. Los valores por defecto de una instalacion
     nueva (o de una clave que falte) salen de defaults.json junto al programa: ahi van los ajustes de
-    movimiento calibrados (wup-motion-check.py --save-default los actualiza)
-  - build_args: convierte la configuración en argumentos de wup-desktop.py
+    movimiento calibrados (bin/wup-motion-check --save-default los actualiza)
+  - build_args: convierte la configuración en argumentos de bin/wup-desktop
   - parse_line: interpreta las líneas "T ..." y "S ..." que imprime desktop2pad
   - GyroMeter: integra el giroscopio para medir grados girados y calcular la escala
 
@@ -14,6 +14,7 @@ GPL-3.0-or-later
 """
 import json
 import os
+import socket
 from dataclasses import dataclass, field, asdict
 
 from wup_desktop import ROOT
@@ -21,6 +22,7 @@ from wup_desktop import ROOT
 CONFIG_DIR = os.path.expanduser("~/.config/wup-desktop")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 DEFAULTS_FILE = os.path.join(ROOT, "config", "defaults.json")
+CTRL_SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "wup-desktop-ctrl.sock")
 
 MODES = {
     "monitor": "Monitor real",
@@ -49,6 +51,7 @@ class Config:
     audio_sink_default: bool = False    # ponerla como predeterminada durante la sesion
     audio_device: str = ""              # fuente a capturar (vacio = salida predeterminada)
     rumble_test: bool = False           # hacer vibrar el pad 3 veces al conectar (prueba)
+    rumble_strength: int = 100          # intensidad de vibracion PWM (0..100%; 0 = apagada)
     input: bool = True                  # mando/tactil/DSU
     image: str = ""                     # imagen para el modo solo mando
     gyro_scale: float = 131.0           # unidades crudas por grado/segundo
@@ -67,8 +70,22 @@ class Config:
                 data = json.load(f)
         except (OSError, ValueError):
             return False
+        if not isinstance(data, dict):
+            return False
         for k, v in data.items():
-            if hasattr(self, k) and isinstance(v, type(getattr(self, k))):
+            if not hasattr(self, k):
+                continue
+            cur = getattr(self, k)
+            if isinstance(cur, bool):
+                if isinstance(v, bool):
+                    setattr(self, k, v)
+            elif isinstance(cur, float):
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    setattr(self, k, float(v))
+            elif isinstance(cur, int):
+                if isinstance(v, int) and not isinstance(v, bool):
+                    setattr(self, k, v)
+            elif isinstance(v, type(cur)):
                 setattr(self, k, v)
         return True
 
@@ -94,7 +111,7 @@ def _axes_ok(s):
 
 
 def build_args(cfg, telemetry=True, force_gamepad=False):
-    """Argumentos para wup-desktop.py segun la configuracion."""
+    """Argumentos para bin/wup-desktop segun la configuracion."""
     a = []
     mode = "gamepad" if force_gamepad else cfg.mode
     if mode == "window":
@@ -121,7 +138,7 @@ def build_args(cfg, telemetry=True, force_gamepad=False):
         a.append("--no-input")
     if not cfg.touch or mode in ("gamepad", "window"):
         a.append("--no-touch")
-    if cfg.audio and mode != "gamepad":
+    if cfg.audio and not force_gamepad:
         a.append("--audio")
         if cfg.audio_sink:
             a.append("--audio-sink")
@@ -139,6 +156,7 @@ def build_args(cfg, telemetry=True, force_gamepad=False):
         a.append("--abxy-letters")
     if cfg.rumble_test:
         a.append("--rumble-test")
+    a += ["--rumble-strength", str(max(0, min(100, int(cfg.rumble_strength))))]
     if cfg.gyro_scale and cfg.gyro_scale > 1:
         a += ["--gyro-scale", f"{cfg.gyro_scale:g}"]
     a += ["--gyro-deadzone", f"{max(cfg.gyro_deadzone, 0):g}"]
@@ -191,6 +209,62 @@ def parse_line(line):
         except ValueError:
             return None
     return None
+
+
+def send_ctrl(cmd, sock_path=CTRL_SOCK):
+    """Envia uno o varios comandos (separados por \\n) al socket de control de desktop2pad."""
+    if not sock_path or not cmd:
+        return False
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+    try:
+        s.sendto(cmd.encode("utf-8"), sock_path)
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def live_config_commands(cfg):
+    """Lista de comandos de control en vivo correspondientes a la configuracion actual."""
+    cmds = [
+        f"stick-deadzone {max(min(cfg.stick_deadzone, 0.5), 0.0):g}",
+        f"gyro-deadzone {max(cfg.gyro_deadzone, 0):g}",
+        f"abxy-letters {1 if cfg.abxy_letters else 0}",
+        f"rumble-strength {max(0, min(100, int(cfg.rumble_strength)))}",
+    ]
+    if cfg.gyro_scale and cfg.gyro_scale > 1:
+        cmds.append(f"gyro-scale {cfg.gyro_scale:g}")
+    if len(cfg.axis_map) == 3 and all(c in "xyz" for c in cfg.axis_map):
+        cmds.append(f"axis-map {cfg.axis_map}")
+    if len(cfg.accel_map) == 3 and all(c in "xyz" for c in cfg.accel_map):
+        cmds.append(f"accel-map {cfg.accel_map}")
+    else:
+        cmds.append("accel-map same")
+    cmds.append(f"gyro-flip {cfg.gyro_flip if (cfg.gyro_flip and _axes_ok(cfg.gyro_flip)) else 'none'}")
+    cmds.append(f"accel-flip {cfg.accel_flip if (cfg.accel_flip and _axes_ok(cfg.accel_flip)) else 'none'}")
+    return cmds
+
+
+def send_live_config(cfg, sock_path=CTRL_SOCK):
+    """Envia todos los ajustes en vivo en un solo datagrama."""
+    return send_ctrl("\n".join(live_config_commands(cfg)), sock_path=sock_path)
+
+
+def parse_battery_status(words):
+    """Interpreta palabras de 'S battery <pct> <chg> <plug> <bl> <off>' -> dict o None."""
+    if not words or words[0] != "battery" or len(words) < 6:
+        return None
+    try:
+        return {
+            "battery": int(words[1]),
+            "charging": bool(int(words[2])),
+            "plugged": bool(int(words[3])),
+            "backlight": int(words[4]),
+            "screen_off": bool(int(words[5])),
+        }
+    except ValueError:
+        return None
 
 
 def pressed_names(mask):

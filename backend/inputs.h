@@ -26,6 +26,8 @@ typedef struct {
     float tx, ty;
     float gyro[3];
     float accel[3];
+    int battery;                 /* 0..100, o -1 si desconocido */
+    int charging, plugged;       /* 0 / 1 */
 } pad_state_t;
 
 /* abxy_letters: 1 = A/B/X/Y siguen las letras impresas del GamePad;
@@ -35,9 +37,11 @@ typedef struct {
  * Devuelve 0 aunque falle algun dispositivo (se avisa por stderr).        */
 int  inputs_init(int abxy_letters, const char *touch_info, int enable_touch);
 void inputs_update(const pad_state_t *s);
-/* 1 mientras algun juego pida vibracion al mando virtual (atiende las peticiones del kernel;
- * llamarla en cada vuelta del bucle). 0 si no hay mando virtual. */
+/* 1 mientras el modulador PWM pida activar el motor del GamePad (atiende las peticiones del
+ * kernel; llamarla en cada vuelta del bucle). 0 si no hay mando virtual o fuerza = 0. */
 int  inputs_rumble(void);
+void inputs_set_rumble_strength(int strength_pct);  /* 0..100 (por defecto 100) */
+void inputs_set_abxy_letters(int abxy_letters);     /* 0 = Xbox, 1 = letras impresas */
 void inputs_close(void);
 
 /* Teclado virtual para los controles de escritorio (volumen, lanzador, multimedia...). */

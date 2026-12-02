@@ -34,7 +34,7 @@ import time
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from wup_desktop import ROOT, clean as wupclean
+from wup_desktop import ROOT, clean as wupclean, core as wupcore, doctor as wupdoctor
 import gi
 from gi.repository import Gio, GLib
 try:                                   # GStreamer solo hace falta para capturar o convertir imagenes
@@ -145,13 +145,7 @@ def open_screencast(source_type, token_file=None, remember=True):
 
 def list_outputs():
     """Nombres de salida de KWin segun kscreen-doctor (vacio si no esta instalado)."""
-    try:
-        out = subprocess.run(["kscreen-doctor", "-o"], capture_output=True,
-                             text=True, timeout=5).stdout
-    except Exception:
-        return set()
-    out = re.sub(r"\x1b\[[0-9;]*m", "", out)
-    return set(re.findall(r"^Output:\s+\d+\s+(\S+)", out, re.M))
+    return set(wupdoctor.list_outputs())
 
 
 F_SETPIPE_SZ = 1031
@@ -201,7 +195,7 @@ def make_touch_mapper(output_name, max_attempts=360):
 
 def backend_flags(args):
     """Opciones comunes que se pasan tal cual a desktop2pad."""
-    f = ["--touch-info", TOUCH_INFO]
+    f = ["--touch-info", TOUCH_INFO, "--ctrl-sock", wupcore.CTRL_SOCK]
     if args.no_input: f.append("--no-input")
     if args.no_touch: f.append("--no-touch")
     if args.no_reconnect: f.append("--no-reconnect")
@@ -219,6 +213,7 @@ def backend_flags(args):
     if args.gyro_flip: f += ["--gyro-flip", args.gyro_flip]
     if args.accel_flip: f += ["--accel-flip", args.accel_flip]
     if args.input_hz is not None: f += ["--input-hz", str(args.input_hz)]
+    if args.rumble_strength is not None: f += ["--rumble-strength", str(args.rumble_strength)]
     return f
 
 
@@ -247,13 +242,42 @@ def audio_pipeline_description(device, write_fd):
     salida predeterminada (lo que suena por los altavoces). Con dispositivo: pulsesrc con ese
     nombre (cualquier fuente de 'pactl list short sources', p. ej. 'NOMBRE.monitor')."""
     if device:
-        src = f'pulsesrc device="{device}" buffer-time=40000 latency-time=10000'
+        src = "pulsesrc name=src buffer-time=40000 latency-time=10000"
     else:
         src = 'pipewiresrc do-timestamp=true stream-properties="props,stream.capture.sink=true"'
     return (f"{src} ! audioconvert ! audioresample ! "
             "audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved ! "
             "queue max-size-buffers=0 max-size-bytes=0 max-size-time=200000000 leaky=downstream ! "
             f"fdsink fd={write_fd} sync=false")
+
+
+def prepare_audio(args):
+    """Prepara la salida virtual (si se pidio) y el pipe de audio hacia desktop2pad."""
+    if not args.audio:
+        return None, None, None, ""
+    if Gst is None:
+        print("Audio desactivado: falta GStreamer para PyGObject.", file=sys.stderr)
+        return None, None, None, ""
+    sink = None
+    audio_device = args.audio_device
+    if args.audio_sink:
+        if not wupclean.pactl_available():
+            print("No encuentro pactl (pipewire-pulseaudio / pulseaudio-utils): sin salida virtual, "
+                  "capturo la salida predeterminada.", file=sys.stderr)
+        else:
+            try:
+                sink = wupclean.VirtualSink(args.audio_sink_default)
+                sink.create(purge=False)
+                audio_device = sink.monitor
+                print("Salida de audio «WUP GamePad» creada: elige en el mezclador de Plasma qué "
+                      "aplicaciones suenan en ella" +
+                      (" (ya es la predeterminada)." if args.audio_sink_default else "."),
+                      file=sys.stderr)
+            except RuntimeError as e:
+                print(f"{e}: capturo la salida predeterminada.", file=sys.stderr)
+                sink = None
+    audio_r, audio_w = os.pipe()           # GStreamer escribe en audio_w, el backend lee audio_r
+    return audio_r, audio_w, sink, audio_device
 
 
 def start_audio(device, write_fd, on_dead):
@@ -264,6 +288,10 @@ def start_audio(device, write_fd, on_dead):
         print(f"Audio desactivado: no pude crear la captura ({e.message}).", file=sys.stderr)
         on_dead()
         return None
+    if device:
+        src = pipe.get_by_name("src")
+        if src is not None:
+            src.set_property("device", device)
 
     def on_msg(_bus, msg):
         if msg.type == Gst.MessageType.ERROR:
@@ -330,22 +358,80 @@ def prepare_image(path):
 
 
 def run_gamepad_only(args):
-    """Modo solo mando: el pad muestra una imagen fija y se usa como mando/DSU."""
+    """Modo solo mando: el pad muestra una imagen fija y se usa como mando/DSU (y audio opcional)."""
     cmd = [BIN] + backend_flags(args) + ["--no-video", "--no-touch"]
     if args.screen_off:
         cmd.append("--screen-off")
     img = prepare_image(args.image)
     if img:
         cmd += ["--image", img]
-    child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
 
-    def stop(*_):
-        if child.poll() is None:
-            child.terminate()
-    signal.signal(signal.SIGINT, stop)
-    signal.signal(signal.SIGTERM, stop)
-    print("Modo solo mando. Ctrl+C para parar.", file=sys.stderr)
-    return child.wait()
+    audio_r, audio_w, sink, audio_device = prepare_audio(args)
+    if audio_r is not None:
+        cmd += ["--audio-fd", str(audio_r)]
+        if args.debug_audio:
+            cmd.append("--debug-audio")
+
+    try:
+        child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                 pass_fds=(audio_r,) if audio_r is not None else ())
+    except Exception:
+        if audio_r is not None:
+            os.close(audio_r)
+        if audio_w is not None:
+            os.close(audio_w)
+        if sink is not None:
+            sink.destroy()
+        raise
+    if audio_r is not None:
+        os.close(audio_r)                      # el hijo ya tiene su copia
+
+    if audio_w is None:
+        def stop(*_):
+            if child.poll() is None:
+                child.terminate()
+        signal.signal(signal.SIGINT, stop)
+        signal.signal(signal.SIGTERM, stop)
+        print("Modo solo mando. Ctrl+C para parar.", file=sys.stderr)
+        try:
+            return child.wait()
+        finally:
+            if sink is not None:
+                sink.destroy()
+
+    Gst.init(None)
+    loop = GLib.MainLoop()
+
+    def on_child(_pid, status):
+        try:
+            child.returncode = os.waitstatus_to_exitcode(status)
+        except AttributeError:
+            child.returncode = status >> 8
+        loop.quit()
+
+    GLib.child_watch_add(GLib.PRIORITY_DEFAULT, child.pid, on_child)
+    unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda: loop.quit() or True)
+    unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: loop.quit() or True)
+
+    def audio_dead():                          # cierra el extremo: el backend sigue con silencio
+        nonlocal audio_w
+        if audio_w is not None:
+            os.close(audio_w)
+            audio_w = None
+
+    audio_pipe = start_audio(audio_device, audio_w, audio_dead)
+    print("Modo solo mando (con audio). Ctrl+C para parar.", file=sys.stderr)
+    try:
+        loop.run()
+    finally:
+        if audio_pipe is not None:
+            audio_pipe.set_state(Gst.State.NULL)
+        if audio_w is not None:
+            os.close(audio_w)
+        wupclean.stop_process(child, 1.5)
+        if sink is not None:
+            sink.destroy()
+    return child.returncode if child.returncode is not None else 0
 
 
 def main():
@@ -362,7 +448,7 @@ def main():
     ap.add_argument("--image", metavar="FICHERO",
                     help="imagen fija para --gamepad-only (png, jpg... o .rgba crudo 854x480)")
     ap.add_argument("--audio", action="store_true",
-                    help="mandar tambien el audio del PC al GamePad (no disponible en --gamepad-only)")
+                    help="mandar tambien el audio del PC al GamePad (tambien funciona con --gamepad-only)")
     ap.add_argument("--audio-device", metavar="FUENTE", default="",
                     help="fuente de audio a capturar (por defecto: la salida predeterminada; "
                          "p. ej. 'alsa_output....monitor', ver 'pactl list short sources')")
@@ -373,6 +459,8 @@ def main():
                     help="con --audio-sink: ponerla como salida predeterminada mientras dure la sesion")
     ap.add_argument("--cleanup", action="store_true",
                     help="eliminar restos de ejecuciones anteriores (krfb y salida virtual) y salir")
+    ap.add_argument("--doctor", action="store_true",
+                    help="comprobar dependencias, /dev/uinput, GStreamer, audio y firewall (UDP 50000-50001)")
     ap.add_argument("--debug-audio", action="store_true",
                     help="el backend imprime estadisticas del audio cada 5 s")
     ap.add_argument("--screen-off", action="store_true",
@@ -399,6 +487,8 @@ def main():
     ap.add_argument("--debug-input", action="store_true", help="vuelca la entrada cruda del pad")
     ap.add_argument("--rumble-test", action="store_true",
                     help="al conectar, hace vibrar el GamePad 3 veces (prueba del motor)")
+    ap.add_argument("--rumble-strength", type=int, metavar="PCT",
+                    help="intensidad de vibracion PWM de 0 a 100%% (por defecto 100; 0 = apagada)")
     ap.add_argument("--gyro-test", action="store_true", help="mide los grados girados para afinar la escala")
     ap.add_argument("--gyro-scale", type=float, metavar="N",
                     help="unidades crudas por grado/segundo del giroscopio (131 por defecto)")
@@ -414,6 +504,10 @@ def main():
     ap.add_argument("--input-hz", type=int, metavar="HZ",
                     help="frecuencia de muestreo de entrada y DSU en Hz (30..250, por defecto 180)")
     args = ap.parse_args()
+    if args.doctor:
+        checks = wupdoctor.run_doctor(BIN)
+        print(wupdoctor.format_report(checks))
+        return 1 if wupdoctor.has_failures(checks) else 0
     if args.audio_sink or args.audio_sink_default:
         args.audio_sink = True
         args.audio = True
@@ -431,8 +525,7 @@ def main():
     if not os.path.exists(BIN):
         sys.exit(f"No encuentro {BIN}. Ejecuta primero: sh build.sh")
     if "DESKTOP2PAD" not in os.environ:       # con un binario propio no se comprueba nada
-        sources = [os.path.join(ROOT, "backend", n) for n in ("desktop2pad.c", "inputs.c", "inputs.h",
-                                                              "padmap.h", "audiopipe.h", "desktop.h")]
+        sources = [os.path.join(ROOT, "backend", n) for n in wupdoctor.BACKEND_SOURCES]
         newest = max((os.path.getmtime(p) for p in sources if os.path.exists(p)), default=0)
         if newest > os.path.getmtime(BIN):
             sys.exit("El binario desktop2pad es anterior a las fuentes (opciones nuevas como --screen-off, "
@@ -504,27 +597,8 @@ def main():
         pass
 
     cmd = [BIN, "--pixel-format", "bgra"] + backend_flags(args)
-    audio_r = audio_w = None
-    sink = None
-    audio_device = args.audio_device
-    if args.audio and args.audio_sink:
-        if not wupclean.pactl_available():
-            print("No encuentro pactl (pipewire-pulseaudio / pulseaudio-utils): sin salida virtual, "
-                  "capturo la salida predeterminada.", file=sys.stderr)
-        else:
-            try:
-                sink = wupclean.VirtualSink(args.audio_sink_default)
-                sink.create(purge=False)
-                audio_device = sink.monitor
-                print("Salida de audio «WUP GamePad» creada: elige en el mezclador de Plasma qué "
-                      "aplicaciones suenan en ella" +
-                      (" (ya es la predeterminada)." if args.audio_sink_default else "."),
-                      file=sys.stderr)
-            except RuntimeError as e:
-                print(f"{e}: capturo la salida predeterminada.", file=sys.stderr)
-                sink = None
-    if args.audio:
-        audio_r, audio_w = os.pipe()           # GStreamer escribe en audio_w, el backend lee audio_r
+    audio_r, audio_w, sink, audio_device = prepare_audio(args)
+    if audio_r is not None:
         cmd += ["--audio-fd", str(audio_r)]
         if args.debug_audio:
             cmd.append("--debug-audio")

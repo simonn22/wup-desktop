@@ -13,7 +13,10 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 echo "== controles de escritorio";  cc -Wall -Wextra -Ibackend -I"$(dirname "$HDR")" -o "$TMP/t1" tests/test_desktop.c && "$TMP/t1"
 echo; echo "== anillo de audio";       cc -Wall -Wextra -Ibackend -o "$TMP/t2" tests/test_audiopipe.c -lpthread && "$TMP/t2"
+echo; echo "== vibracion PWM";          cc -Wall -Wextra -Ibackend -o "$TMP/t3" tests/test_rumble.c && "$TMP/t3"
+echo; echo "== control en vivo";        cc -Wall -Wextra -Ibackend -o "$TMP/t4" tests/test_ctrl.c && "$TMP/t4"
 echo; echo "== calibracion de movimiento (autoprueba)"; python3 bin/wup-motion-check --selftest
+echo; echo "== logica core y diagnostico"; python3 tests/test_core.py
 echo; echo "== traduccion de la interfaz (sin PySide6)"; python3 tests/test_i18n.py
 echo; echo "== sintaxis de los scripts Python"
 python3 -m py_compile bin/wup-desktop bin/wup-desktop-gui bin/wup-motion-check wup_desktop/*.py
