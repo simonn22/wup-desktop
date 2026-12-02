@@ -27,10 +27,9 @@ ROOT = os.path.dirname(HERE)
 os.environ["HOME"] = tempfile.mkdtemp()          # nunca tocar la configuracion real
 sys.path.insert(0, ROOT)
 
-import i18n      # noqa: E402
-import wupcore   # noqa: E402
+from wup_desktop import core as wupcore, i18n      # noqa: E402
 
-GUI = os.path.join(ROOT, "wup-desktop-gui.py")
+GUI = os.path.join(ROOT, "wup_desktop", "gui.py")
 fails = 0
 
 
@@ -129,7 +128,7 @@ def load_gui():
             setattr(m, a, _Meta(a, (Stub,), {}))
         sys.modules[mod] = m
         setattr(pkg, mod.split(".")[1], m)
-    spec = importlib.util.spec_from_file_location("wup_gui", GUI)
+    spec = importlib.util.spec_from_file_location("wup_desktop.gui", GUI)
     gui = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gui)
     return gui
@@ -158,7 +157,8 @@ elegir quitar imagen ajustes escala zona muerta eje ejes salida usar enviar crea
 escritorio tecla modificadora botones letras posiciones inicio detenido sesgo giro conectar conectado buscando
 perdida desconectado reiniciar pulsa gira deja quieto solo cambiará aplicación idioma ventana concreta
 recordar elegido anteriormente silueta defecto vibración conexión encontró ningún apagar enciende cierra
-alterna fuente predeterminada sesión mezclador aplicaciones mandes sonar reducido fija""".split())
+alterna fuente predeterminada sesión mezclador aplicaciones mandes sonar reducido fija escalado frecuencia
+latencia respuesta clásico respaldo""".split())
 NEUTRAL = {"Español", "English", "Language / Idioma", "WUP Desktop"}
 
 

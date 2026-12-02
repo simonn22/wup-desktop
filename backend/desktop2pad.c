@@ -46,6 +46,7 @@
  *
  * GPL-3.0-or-later (enlaza libwupstream, que incluye x264).
  */
+#define _POSIX_C_SOURCE 200809L
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
@@ -66,9 +67,11 @@
 
 static uint8_t *ready;
 static int have_frame = 0;
+static int video_quit = 0;
 static volatile int eof = 0;
 static volatile sig_atomic_t stop = 0;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t frame_cv = PTHREAD_COND_INITIALIZER;
 
 static void on_signal(int sig) { (void)sig; stop = 1; }
 
@@ -89,15 +92,19 @@ static void desk_bl(void *c, int delta)
     if (l != d->backlight) { wupstream_backlight(d->pad, l, 0); d->backlight = l; }
 }
 
-static void flip_axes(float v[3], const char *axes)
+static void parse_flip_signs(float sign[3], const char *axes)
 {
+    sign[0] = sign[1] = sign[2] = 1.0f;
     for (; axes && *axes; axes++)
-        if (*axes >= 'x' && *axes <= 'z') v[*axes - 'x'] = -v[*axes - 'x'];
+        if (*axes >= 'x' && *axes <= 'z') sign[*axes - 'x'] = -sign[*axes - 'x'];
 }
-static void remap_axes(float v[3], const int map[3])
+static inline void remap_and_flip(float v[3], const int map[3], const float sign[3])
 {
-    float t[3] = { v[0], v[1], v[2] };
-    for (int i = 0; i < 3; i++) v[i] = t[map[i]];
+    float t0 = v[0], t1 = v[1], t2 = v[2];
+    const float t[3] = { t0, t1, t2 };
+    v[0] = t[map[0]] * sign[0];
+    v[1] = t[map[1]] * sign[1];
+    v[2] = t[map[2]] * sign[2];
 }
 /* Decodifica el movimiento directamente del informe crudo de 128 bytes, con los
  * desplazamientos que usa el fork de Azahar para Barista: acelerometro en int16
@@ -113,6 +120,14 @@ static double now_s(void)
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec + t.tv_nsec / 1e9;
+}
+static void ts_add_ns(struct timespec *ts, long ns)
+{
+    ts->tv_nsec += ns;
+    while (ts->tv_nsec >= 1000000000L) {
+        ts->tv_nsec -= 1000000000L;
+        ts->tv_sec++;
+    }
 }
 
 /* ------------------------------------------------------- imagen fija */
@@ -184,10 +199,47 @@ static void *reader(void *arg)
         pthread_mutex_lock(&lock);
         uint8_t *t = ready; ready = back; back = t;
         have_frame = 1;
+        pthread_cond_signal(&frame_cv);
         pthread_mutex_unlock(&lock);
     }
+    pthread_mutex_lock(&lock);
     eof = 1;
+    pthread_cond_broadcast(&frame_cv);
+    pthread_mutex_unlock(&lock);
     free(back);
+    return NULL;
+}
+
+typedef struct {
+    wupstream *pad;
+    uint8_t *out;
+    int pix_fmt;
+    volatile int failed;
+} video_ctx_t;
+
+static void *video_sender(void *arg)
+{
+    video_ctx_t *vc = arg;
+    int sent_any = 0;
+    for (;;) {
+        pthread_mutex_lock(&lock);
+        while (!have_frame && !video_quit && !eof && !stop && sent_any)
+            pthread_cond_wait(&frame_cv, &lock);
+        if (video_quit || eof || stop) {
+            pthread_mutex_unlock(&lock);
+            break;
+        }
+        if (have_frame) {
+            uint8_t *t = vc->out; vc->out = ready; ready = t;
+            have_frame = 0;
+        }
+        pthread_mutex_unlock(&lock);
+        if (wupstream_frame(vc->pad, vc->out, W * 4, vc->pix_fmt) < 0) {
+            vc->failed = 1;
+            break;
+        }
+        sent_any = 1;
+    }
     return NULL;
 }
 
@@ -195,9 +247,11 @@ int main(int argc, char **argv)
 {
     int use_input = 1, use_touch = 1, letters = 0, debug = 0, gyro_test = 0, no_video = 0, telemetry = 0;
     int rumble_test = 0, audio_fd = -1, debug_audio = 0, reconnect = 1, desktop = 0, screen_off = 0;
+    int pix_fmt = WUPSTREAM_RGBA, input_hz = 180;
     uint32_t desktop_mod = WUPSTREAM_TV;
     const char *gyro_flip = NULL, *accel_flip = NULL, *touch_info = NULL, *image_path = NULL;
     int axis_map[3] = { 0, 1, 2 }, accel_map[3] = { 0, 1, 2 }, have_accel_map = 0;
+    float gyro_sign[3] = { 1.0f, 1.0f, 1.0f }, accel_sign[3] = { 1.0f, 1.0f, 1.0f };
     float gyro_dps_per_unit = GYRO_TO_DPS, gyro_deadzone = 0.8f, stick_deadzone = 0.08f;
 
     for (int i = 1; i < argc; i++) {
@@ -247,22 +301,37 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--gyro-flip") && i + 1 < argc) gyro_flip = argv[++i];
         else if (!strcmp(argv[i], "--accel-flip") && i + 1 < argc) accel_flip = argv[++i];
         else if (!strcmp(argv[i], "--touch-info") && i + 1 < argc) touch_info = argv[++i];
+        else if (!strcmp(argv[i], "--pixel-format") && i + 1 < argc) {
+            const char *pf = argv[++i];
+            if (!strcmp(pf, "rgba")) pix_fmt = WUPSTREAM_RGBA;
+            else if (!strcmp(pf, "bgra")) pix_fmt = WUPSTREAM_BGRA;
+            else { fprintf(stderr, "--pixel-format espera rgba o bgra\n"); return 2; }
+        }
+        else if (!strcmp(argv[i], "--input-hz") && i + 1 < argc) {
+            input_hz = atoi(argv[++i]);
+            if (input_hz < 30) input_hz = 30;
+            if (input_hz > 250) input_hz = 250;
+        }
         else { fprintf(stderr, "Opcion desconocida: %s\n", argv[i]); return 2; }
     }
+
+    parse_flip_signs(gyro_sign, gyro_flip);
+    parse_flip_signs(accel_sign, accel_flip);
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 
-    ready = calloc(1, FRAME_BYTES);
     uint8_t *out = calloc(1, FRAME_BYTES);
-
-    if (no_video) {
+    if (!no_video) {
+        ready = calloc(1, FRAME_BYTES);
+    } else {
         if (!image_path || load_image(image_path, out) != 0) draw_default(out);
     }
 
     pthread_t th;
-    if (!no_video) pthread_create(&th, NULL, reader, NULL);   /* consume stdin aunque no haya pad */
+    if (!no_video && pthread_create(&th, NULL, reader, NULL) == 0)
+        pthread_detach(th);                 /* consume stdin aunque no haya pad */
 
     audio_t aud;
     int use_audio = 0;
@@ -279,8 +348,9 @@ int main(int argc, char **argv)
         screen_off = 0;
     }
     int desk_on = 0;
-    unsigned tick = 0;
     int sessions = 0, said_searching = 0;
+    const long tick_ns = (long)(1000000000.0 / input_hz + 0.5);
+    const int cal_win = (int)(input_hz * 0.75 + 0.5) < 15 ? 15 : (int)(input_hz * 0.75 + 0.5);
 
     while (!stop && !eof) {
         if (!said_searching) {
@@ -330,17 +400,41 @@ int main(int argc, char **argv)
          * tragaria la rotacion. Si te mueves, la ventana se reinicia: da igual que cojas el mando
          * al arrancar. Mientras esta quieto el sesgo se sigue afinando solo (deriva termica).
          * Todo esto se reinicia en cada conexion. */
-        enum { WIN = 45, STILL_TOL = 300, NEAR_TOL = 1000, NEAR_TOL_FIRST = 3000 };
+        enum { STILL_TOL = 300, NEAR_TOL = 1000, NEAR_TOL_FIRST = 3000 };
         double win_sum[3] = { 0, 0, 0 };
         int win_n = 0, ref[3] = { 0, 0, 0 }, calibrated = 0;
         float bias[3] = { 0, 0, 0 };
-        double prev_t = now_s(), acc_deg[3] = { 0, 0, 0 }, acc_raw[3] = { 0, 0, 0 };
+        double session_t0 = now_s(), prev_t = session_t0, acc_deg[3] = { 0, 0, 0 }, acc_raw[3] = { 0, 0, 0 };
+        double next_audio_t = session_t0, next_telem_t = session_t0, last_debug_t = session_t0 - 1.0;
         int last_rumble = 0;
-        unsigned long frame_no = 0;
+        struct timespec next_tick;
+        clock_gettime(CLOCK_MONOTONIC, &next_tick);
         pad_state_t last_st;
         memset(&last_st, 0, sizeof last_st);
 
-        while (!eof && !stop && wupstream_input(pad, &in) == 0) {
+        pthread_t vth;
+        video_ctx_t vctx = { .pad = pad, .out = out, .pix_fmt = pix_fmt, .failed = 0 };
+        int have_vth = 0;
+        if (!no_video) {
+            pthread_mutex_lock(&lock);
+            video_quit = 0;
+            pthread_mutex_unlock(&lock);
+            if (pthread_create(&vth, NULL, video_sender, &vctx) == 0)
+                have_vth = 1;
+        } else {
+            /* En modo solo mando enviamos la imagen fija 1 sola vez; libwupstream la repite sin reconvertir. */
+            if (wupstream_frame(pad, out, W * 4, WUPSTREAM_RGBA) < 0) {
+                dctx.pad = NULL;
+                wupstream_close(pad);
+                if (stop || eof || !reconnect) break;
+                fprintf(stderr, "Se perdio la conexion con el GamePad; reconectando...\n");
+                printf("S lost\n");
+                continue;
+            }
+            clock_gettime(CLOCK_MONOTONIC, &next_tick);
+        }
+
+        while (!eof && !stop && !vctx.failed && wupstream_input(pad, &in) == 0) {
             double t = now_s(), dt = t - prev_t;
             prev_t = t;
             if (in.backlight > 0 && !dctx.off) dctx.backlight = in.backlight;
@@ -364,7 +458,7 @@ int main(int argc, char **argv)
             }
             if (near) {
                 for (int i = 0; i < 3; i++) win_sum[i] += in.gyro[i];
-                if (++win_n >= WIN) {
+                if (++win_n >= cal_win) {
                     for (int i = 0; i < 3; i++) {
                         float avg = (float)(win_sum[i] / win_n);
                         bias[i] = calibrated ? bias[i] + (avg - bias[i]) * 0.5f : avg;
@@ -386,9 +480,11 @@ int main(int argc, char **argv)
                     acc_raw[i] += g * dt;
                     acc_deg[i] += g * gyro_dps_per_unit * dt;
                 }
-                if (tick++ % 12 == 0)
+                if (t - last_debug_t >= 0.2) {
+                    last_debug_t = t;
                     fprintf(stderr, "girado: x=%7.1f  y=%7.1f  z=%7.1f grados | crudo*s: %8.0f %8.0f %8.0f  (A = cero)\n",
                             acc_deg[0], acc_deg[1], acc_deg[2], acc_raw[0], acc_raw[1], acc_raw[2]);
+                }
             }
             if (use_input) {
                 /* Controles de escritorio: los botones de un acorde no llegan al juego */
@@ -398,30 +494,31 @@ int main(int argc, char **argv)
                 pad_from_lib(&eff, &st, bias, gyro_dps_per_unit, stick_deadzone);
                 for (int i = 0; i < 3; i++)
                     if (!calibrated || (st.gyro[i] < gyro_deadzone && st.gyro[i] > -gyro_deadzone)) st.gyro[i] = 0;
-                remap_axes(st.gyro, axis_map);
-                remap_axes(st.accel, have_accel_map ? accel_map : axis_map);
-                flip_axes(st.gyro, gyro_flip);
-                flip_axes(st.accel, accel_flip);
+                remap_and_flip(st.gyro, axis_map, gyro_sign);
+                remap_and_flip(st.accel, have_accel_map ? accel_map : axis_map, accel_sign);
                 inputs_update(&st);
                 last_st = st;
             }
             /* Vibracion: la piden los juegos (mando virtual) o la prueba de arranque */
             {
                 int want = use_input ? inputs_rumble() : 0;
-                if (rumble_test) {              /* 3 pulsos de ~0,3 s separados ~0,5 s, desde el frame 30 */
-                    unsigned long f = frame_no >= 30 ? (frame_no - 30) % 48 : 99;
-                    if (frame_no < 30 + 3 * 48 && f < 18) want = 1;
+                if (rumble_test) {              /* 3 pulsos de ~0,3 s separados ~0,5 s, desde 0,5 s */
+                    double el = t - session_t0;
+                    if (el >= 0.5 && el < 0.5 + 3.0 * 0.8 && fmod(el - 0.5, 0.8) < 0.3) want = 1;
                 }
                 if (want != last_rumble) { wupstream_rumble(pad, want); last_rumble = want; }
-                frame_no++;
             }
-            if (telemetry)
+            if (telemetry && t >= next_telem_t) {
+                next_telem_t += 1.0 / 60.0;
+                if (t - next_telem_t > 0.1) next_telem_t = t + 1.0 / 60.0;
                 printf("T %lld %05x %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d\n",
                        (long long)(t * 1000.0), in.buttons, in.lx, in.ly, in.rx, in.ry,
                        in.touched, in.tx, in.ty,
                        in.accel[0], in.accel[1], in.accel[2], in.gyro[0], in.gyro[1], in.gyro[2],
                        (int)lroundf(bias[0]), (int)lroundf(bias[1]), (int)lroundf(bias[2]), calibrated);
-            if (debug && !gyro_test && tick++ % 12 == 0) {   /* ~5 veces por segundo */
+            }
+            if (debug && !gyro_test && t - last_debug_t >= 0.2) {   /* ~5 veces por segundo */
+                last_debug_t = t;
                 fprintf(stderr, "btn=%05x L=(%d,%d) R=(%d,%d) touch=%d(%d,%d) "
                         "accel=(%d,%d,%d) gyro=(%d,%d,%d)\n",
                         in.buttons, in.lx, in.ly, in.rx, in.ry, in.touched, in.tx, in.ty,
@@ -432,25 +529,43 @@ int main(int argc, char **argv)
                         s24le(&r[21]), s24le(&r[24]), s24le(&r[27]), r[2], r[3], r[80]);
             }
 
-            if (!no_video) {
-                pthread_mutex_lock(&lock);
-                if (have_frame) memcpy(out, ready, FRAME_BYTES);
-                pthread_mutex_unlock(&lock);
-            }
-
-            wupstream_frame(pad, out, W * 4, WUPSTREAM_RGBA);
-
-            if (use_audio) {            /* el audio sigue al video: 800,8 muestras por refresco del pad */
-                int16_t chunk[802 * 2];
-                int n = audio_next_count(&aud);
-                audio_take(&aud, chunk, n);
-                if (wupstream_audio(pad, chunk, n)) break;
-                if (debug_audio && now_s() - audio_report >= 5.0) {
-                    audio_report = now_s();
+            if (use_audio) {            /* el audio sigue el reloj exacto de 59,94 Hz: 800,8 muestras/frame */
+                int audio_err = 0;
+                while (t >= next_audio_t) {
+                    int16_t chunk[802 * 2];
+                    int n = audio_next_count(&aud);
+                    audio_take(&aud, chunk, n);
+                    if (wupstream_audio(pad, chunk, n)) { audio_err = 1; break; }
+                    next_audio_t += 1.0 / 59.94;
+                    if (t - next_audio_t > 0.1) next_audio_t = t + 1.0 / 59.94;
+                }
+                if (audio_err) break;
+                if (debug_audio && t - audio_report >= 5.0) {
+                    unsigned long sent, dropped, underruns;
+                    int aud_eof;
+                    audio_report = t;
+                    audio_stats(&aud, &sent, &dropped, &underruns, &aud_eof);
                     fprintf(stderr, "audio: enviado=%lu recortado=%lu vaciados=%lu%s\n",
-                            aud.sent, aud.dropped, aud.underruns, aud.eof ? " (la fuente se cerro)" : "");
+                            sent, dropped, underruns, aud_eof ? " (la fuente se cerro)" : "");
                 }
             }
+
+            ts_add_ns(&next_tick, tick_ns);
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_tick, NULL);
+            struct timespec cur_ts;
+            clock_gettime(CLOCK_MONOTONIC, &cur_ts);
+            if ((cur_ts.tv_sec - next_tick.tv_sec) * 1000000000LL +
+                (cur_ts.tv_nsec - next_tick.tv_nsec) > 100000000LL)
+                next_tick = cur_ts;
+        }
+
+        if (have_vth) {
+            pthread_mutex_lock(&lock);
+            video_quit = 1;
+            pthread_cond_broadcast(&frame_cv);
+            pthread_mutex_unlock(&lock);
+            pthread_join(vth, NULL);
+            out = vctx.out;
         }
 
         /* fin de la conexion: dejar todo en reposo para que no se quede nada "pulsado" */

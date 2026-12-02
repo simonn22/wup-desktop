@@ -24,11 +24,13 @@ fi
 HDR=$(find ../wup-stream/host -name wupstream.h | head -n1)
 [ -n "$HDR" ] || { echo "No encuentro wupstream.h en ../wup-stream/host"; exit 1; }
 
-gcc -O2 -Wall -o desktop2pad desktop2pad.c inputs.c \
-    -I"$(dirname "$HDR")" \
+mkdir -p build
+CFLAGS=${CFLAGS:--O3 -flto -Wall -Wextra}
+gcc $CFLAGS -o build/desktop2pad backend/desktop2pad.c backend/inputs.c \
+    -Ibackend -I"$(dirname "$HDR")" \
     -L../wup-stream/build/host -lwupstream -lpthread -lm
 
-chmod +x wup-desktop.py wup-desktop-gui.py
+chmod +x bin/wup-desktop bin/wup-desktop-gui bin/wup-motion-check
 
 # Entrada en el menu de aplicaciones para abrir la GUI
 APPS="$HOME/.local/share/applications"
@@ -38,17 +40,17 @@ cat > "$APPS/wup-desktop.desktop" <<DESK
 Type=Application
 Name=WUP Desktop
 Comment=Escritorio y mando para el GamePad de Wii U
-Exec=python3 $HERE/wup-desktop-gui.py
+Exec=python3 $HERE/bin/wup-desktop-gui
 Icon=input-gaming
 Terminal=false
 Categories=Utility;Game;
 DESK
 
 echo "Listo."
-echo "  Interfaz grafica:  ./wup-desktop-gui.py   (o 'WUP Desktop' en el menu de aplicaciones)"
-echo "  Terminal:          ./wup-desktop.py [--virtual | --gamepad-only]"
+echo "  Interfaz grafica:  ./bin/wup-desktop-gui   (o 'WUP Desktop' en el menu de aplicaciones)"
+echo "  Terminal:          ./bin/wup-desktop [--virtual | --gamepad-only]"
 echo
 echo "Para el mando y el tactil virtuales (una sola vez):"
-echo "  sudo cp 99-wup-uinput.rules /etc/udev/rules.d/"
+echo "  sudo cp config/99-wup-uinput.rules /etc/udev/rules.d/"
 echo "  echo uinput | sudo tee /etc/modules-load.d/uinput.conf"
 echo "  sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger"

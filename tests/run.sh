@@ -11,10 +11,11 @@ HDR=$(find "$WUP/host" -name wupstream.h | head -n1)
 [ -n "$HDR" ] || { echo "No encuentro wupstream.h en $WUP/host (clona wup-stream o usa WUP_STREAM=)"; exit 1; }
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
-echo "== controles de escritorio";  cc -Wall -Wextra -I. -I"$(dirname "$HDR")" -o "$TMP/t1" tests/test_desktop.c && "$TMP/t1"
-echo; echo "== anillo de audio";       cc -Wall -Wextra -I. -o "$TMP/t2" tests/test_audiopipe.c -lpthread && "$TMP/t2"
-echo; echo "== calibracion de movimiento (autoprueba)"; python3 wup-motion-check.py --selftest
+echo "== controles de escritorio";  cc -Wall -Wextra -Ibackend -I"$(dirname "$HDR")" -o "$TMP/t1" tests/test_desktop.c && "$TMP/t1"
+echo; echo "== anillo de audio";       cc -Wall -Wextra -Ibackend -o "$TMP/t2" tests/test_audiopipe.c -lpthread && "$TMP/t2"
+echo; echo "== calibracion de movimiento (autoprueba)"; python3 bin/wup-motion-check --selftest
+echo; echo "== traduccion de la interfaz (sin PySide6)"; python3 tests/test_i18n.py
 echo; echo "== sintaxis de los scripts Python"
-python3 -m py_compile wup-desktop.py wup-desktop-gui.py wup-motion-check.py wupcore.py wupclean.py
+python3 -m py_compile bin/wup-desktop bin/wup-desktop-gui bin/wup-motion-check wup_desktop/*.py
 find . -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
 echo "ok"

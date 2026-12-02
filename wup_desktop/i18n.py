@@ -81,6 +81,10 @@ EN = {
         'What to show on the GamePad',
     'Recordar el monitor elegido anteriormente':
         'Remember the previously chosen monitor',
+    'Escalado por GPU (VA-API / vapostproc, con respaldo automático a CPU)':
+        'GPU scaling (VA-API / vapostproc, with automatic CPU fallback)',
+    'Reduce el uso de CPU escalando la captura en la GPU cuando el driver VA-API lo soporta.':
+        'Reduces CPU usage by scaling the capture on the GPU when the VA-API driver supports it.',
     'Imagen para «solo mando»:':
         'Image for “gamepad only”:',
     '(imagen por defecto: silueta de un mando)':
@@ -131,6 +135,14 @@ EN = {
         'A/B/X/Y buttons:',
     'Zona muerta sticks:':
         'Stick dead zone:',
+    '180 Hz (baja latencia, recomendado)':
+        '180 Hz (low latency, recommended)',
+    '200 Hz (máxima respuesta)':
+        '200 Hz (maximum responsiveness)',
+    '60 Hz (clásico)':
+        '60 Hz (classic)',
+    'Frecuencia entrada / DSU:':
+        'Input / DSU rate:',
     'Iniciar':
         'Start',
     'Detener':

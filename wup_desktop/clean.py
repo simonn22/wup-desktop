@@ -62,21 +62,35 @@ def stop_process(p, grace=2.0):
         pass
 
 
-def _my_processes():
-    """(pid, argv) de los procesos del usuario actual."""
+def _my_processes(comm_prefix=None):
+    """(pid, argv) de los procesos del usuario actual (filtrando opcionalmente por /proc/pid/comm)."""
     me = os.getuid()
-    for name in os.listdir("/proc"):
-        if not name.isdigit() or int(name) == os.getpid():
-            continue
-        try:
-            if os.stat(f"/proc/{name}").st_uid != me:
+    my_pid = os.getpid()
+    try:
+        it = os.scandir("/proc")
+    except OSError:
+        return
+    with it:
+        for entry in it:
+            name = entry.name
+            if not name.isdigit():
                 continue
-            with open(f"/proc/{name}/cmdline", "rb") as f:
-                argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
-        except OSError:
-            continue
-        if argv:
-            yield int(name), argv
+            pid = int(name)
+            if pid == my_pid:
+                continue
+            try:
+                if entry.stat(follow_symlinks=False).st_uid != me:
+                    continue
+                if comm_prefix is not None:
+                    with open(f"/proc/{name}/comm", "r", errors="replace") as f:
+                        if not f.read().strip().startswith(comm_prefix):
+                            continue
+                with open(f"/proc/{name}/cmdline", "rb") as f:
+                    argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+            except OSError:
+                continue
+            if argv:
+                yield pid, argv
 
 
 def _alive(pid):
@@ -90,7 +104,7 @@ def _alive(pid):
 def kill_stale_krfb():
     """Mata krfb-virtualmonitor --name wup-pad que quedaron de una ejecucion anterior."""
     victims = []
-    for pid, argv in _my_processes():
+    for pid, argv in _my_processes(comm_prefix="krfb-virtualmon"):
         if os.path.basename(argv[0]) != "krfb-virtualmonitor":
             continue
         if "--name" in argv and argv[argv.index("--name") + 1:argv.index("--name") + 2] == [KRFB_NAME]:
@@ -168,8 +182,9 @@ class VirtualSink:
     def monitor(self):
         return f"{SINK_NAME}.monitor"
 
-    def create(self):
-        purge_stale_sinks()
+    def create(self, purge=True):
+        if purge:
+            purge_stale_sinks()
         base = ["load-module", "module-null-sink", f"sink_name={SINK_NAME}",
                 "rate=48000", "channels=2", "channel_map=front-left,front-right"]
         # primero con nombre bonito (lleva espacio, hay que entrecomillarlo); si falla, sin espacio

@@ -14,7 +14,7 @@ con el GamePad (vídeo H.264, audio y lectura de sensores).
 - **Reconexión automática** si el GamePad se cae, sin perder el mando virtual.
 - **Controles de escritorio** con el GamePad: volumen, lanzador, multimedia, captura de pantalla.
 - **Modo «solo mando»**, sin captura de pantalla (y con la luz de la pantalla apagable).
-- **`wup-motion-check.py`**: herramienta que mide cómo sale el movimiento por DSU y calcula los ajustes de ejes.
+- **`bin/wup-motion-check`**: herramienta que mide cómo sale el movimiento por DSU y calcula los ajustes de ejes.
 - **Interfaz en español e inglés**, con un selector arriba a la derecha de la ventana.
 
 > Proyecto no oficial. No está afiliado a Nintendo. «Wii U» y «GamePad» son marcas de Nintendo.
@@ -52,7 +52,7 @@ entrada «WUP Desktop» en el menú de aplicaciones.
 Para el mando y el táctil virtuales (una sola vez):
 
 ```sh
-sudo cp 99-wup-uinput.rules /etc/udev/rules.d/
+sudo cp config/99-wup-uinput.rules /etc/udev/rules.d/
 echo uinput | sudo tee /etc/modules-load.d/uinput.conf
 sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 ```
@@ -65,28 +65,29 @@ sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 Abre WUP Stream en la consola y lanza:
 
 ```sh
-./wup-desktop-gui.py                 # interfaz gráfica
-./wup-desktop.py                     # monitor real (el portal de KDE pregunta cuál)
-./wup-desktop.py --virtual           # monitor virtual de KDE
-./wup-desktop.py --window            # una ventana concreta
-./wup-desktop.py --gamepad-only --image fondo.png   # solo mando, con una imagen fija en el GamePad
-./wup-desktop.py --gamepad-only --screen-off        # solo mando, con la pantalla del GamePad apagada
-./wup-desktop.py --help              # todas las opciones
+./bin/wup-desktop-gui                 # interfaz gráfica
+./bin/wup-desktop                     # monitor real (el portal de KDE pregunta cuál)
+./bin/wup-desktop --virtual           # monitor virtual de KDE
+./bin/wup-desktop --window            # una ventana concreta
+./bin/wup-desktop --gamepad-only --image fondo.png   # solo mando, con una imagen fija en el GamePad
+./bin/wup-desktop --gamepad-only --screen-off        # solo mando, con la pantalla del GamePad apagada
+./bin/wup-desktop --help              # todas las opciones
 ```
 
 Combinaciones habituales:
 
 ```sh
-./wup-desktop.py --virtual --audio                       # con audio (suena también en el PC)
-./wup-desktop.py --virtual --audio-sink --audio-sink-default   # el audio va solo al GamePad
-./wup-desktop.py --virtual --desktop-controls            # con controles de escritorio
+./bin/wup-desktop --virtual --audio                       # con audio (suena también en el PC)
+./bin/wup-desktop --virtual --audio-sink --audio-sink-default   # el audio va solo al GamePad
+./bin/wup-desktop --virtual --desktop-controls            # con controles de escritorio
+./bin/wup-desktop --virtual --hw-scale                    # escalado por GPU (VA-API) con respaldo a CPU
 ```
 
 La interfaz sigue por defecto el idioma del sistema (español o inglés). Cámbialo con el selector de arriba a la
 derecha de la ventana; se aplica la próxima vez que abras la aplicación. Los mensajes del backend y de las
 herramientas de línea de comandos (también el panel de registro) están, por ahora, solo en español.
 
-Solo puede haber una instancia a la vez. Si algo quedó colgado tras un cierre brusco: `./wup-desktop.py --cleanup`.
+Solo puede haber una instancia a la vez. Si algo quedó colgado tras un cierre brusco: `./bin/wup-desktop --cleanup`.
 
 ### Controles de escritorio (`--desktop-controls`)
 
@@ -116,11 +117,11 @@ acelerómetro y del giroscopio del GamePad pueden tener órdenes distintos, por 
 Para calcularlos, con el programa en marcha y el GamePad conectado:
 
 ```sh
-./wup-motion-check.py --apply --save-default
+./bin/wup-motion-check --apply --save-default
 ```
 
 Te pide tres posturas quietas (se detectan solas) y unos 12 s de giros suaves, y guarda el resultado en tu
-configuración (`--save-default` lo guarda también como valor por defecto del proyecto, en `defaults.json`).
+configuración (`--save-default` lo guarda también como valor por defecto del proyecto, en `config/defaults.json`).
 Después reinicia `wup-desktop`. Por defecto solo corrige el acelerómetro; añade `--fix-gyro` si el giroscopio
 también está desalineado. `--selftest` prueba el algoritmo sin GamePad.
 
@@ -132,7 +133,7 @@ también está desalineado. `--selftest` prueba el algoritmo sin GamePad.
 ## Configuración
 
 - Tus ajustes: `~/.config/wup-desktop/config.json` (los guarda la GUI).
-- Valores por defecto de una instalación nueva: `defaults.json`, junto al programa. Tu configuración manda sobre él.
+- Valores por defecto de una instalación nueva: `config/defaults.json`. Tu configuración manda sobre él.
 
 ## Pruebas
 
@@ -143,21 +144,30 @@ sh tests/run.sh
 Prueban, sin necesidad de GamePad, la lógica de los controles de escritorio, el anillo de audio (con una
 simulación de deriva de reloj), el algoritmo de calibración y la traducción de la interfaz (con un Qt
 simulado, sin necesitar PySide6). `tests/fake_gamepad.py` simula un GamePad por UDP
-con física realista y sirve para probar de punta a punta el backend real y `wup-motion-check.py`.
+con física realista y sirve para probar de punta a punta el backend real y `bin/wup-motion-check`.
 
 ## Estructura
 
-| Archivo | Qué es |
-|---|---|
-| `desktop2pad.c` | Backend: habla con el GamePad (libwupstream), reconecta, y publica mando, táctil, DSU y audio |
-| `inputs.c`, `padmap.h` | Mando, táctil y teclado virtuales (uinput) y servidor DSU |
-| `audiopipe.h` | Anillo de audio con ritmo de 800,8 muestras por frame de vídeo |
-| `desktop.h` | Lógica de los controles de escritorio |
-| `wup-desktop.py` | Lanzador: captura con el portal de KDE + GStreamer y gestiona el backend |
-| `wupclean.py` | Ciclo de vida de `krfb`, de la salida de audio virtual y bloqueo de instancia única |
-| `wupcore.py`, `wup-desktop-gui.py` | Configuración y interfaz gráfica (PySide6) |
-| `i18n.py` | Idiomas de la interfaz: el español es el idioma de origen y el inglés es un diccionario |
-| `wup-motion-check.py` | Calibración del movimiento por DSU |
+```text
+wup-desktop/
+├── backend/                  # Backend en C (compilado -> build/desktop2pad)
+│   ├── desktop2pad.c         # Protocolo GamePad (libwupstream), vídeo, audio y reconexión
+│   ├── inputs.c, inputs.h    # Mando, táctil y teclado virtuales (uinput) + servidor DSU
+│   ├── padmap.h              # Normalización de sticks, táctil y sensores
+│   ├── audiopipe.h           # Anillo de audio con ritmo de 800,8 muestras/frame
+│   └── desktop.h             # Lógica de los controles de escritorio
+├── wup_desktop/              # Paquete Python
+│   ├── cli.py                # Lanzador: portal KDE + GStreamer y gestión del backend
+│   ├── gui.py                # Interfaz gráfica (PySide6)
+│   ├── i18n.py               # Idiomas de la interfaz (español de origen, inglés en diccionario)
+│   ├── core.py               # Configuración, argumentos y parser de telemetría
+│   ├── clean.py              # Ciclo de vida de krfb, salida de audio virtual y bloqueo único
+│   └── motion_check.py       # Calibración del movimiento por DSU
+├── bin/                      # Comandos ejecutables (wup-desktop, wup-desktop-gui, wup-motion-check)
+├── config/                   # defaults.json y regla udev (99-wup-uinput.rules)
+├── tests/                    # Pruebas automatizadas y simulador UDP (fake_gamepad.py)
+└── build.sh                  # Compila build/desktop2pad y crea la entrada en el menú
+```
 
 ## Problemas frecuentes
 

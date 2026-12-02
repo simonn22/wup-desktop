@@ -21,7 +21,9 @@ GPL-3.0-or-later
 """
 import argparse
 import atexit
+import fcntl
 import itertools
+import json
 import os
 import re
 import secrets
@@ -30,7 +32,9 @@ import subprocess
 import sys
 import time
 
-import wupclean
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from wup_desktop import ROOT, clean as wupclean
 import gi
 from gi.repository import Gio, GLib
 try:                                   # GStreamer solo hace falta para capturar o convertir imagenes
@@ -45,8 +49,7 @@ try:
 except (ValueError, ImportError, AttributeError):   # PyGObject/GLib antiguos
     unix_signal_add = GLib.unix_signal_add
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-BIN = os.environ.get("DESKTOP2PAD", os.path.join(HERE, "desktop2pad"))
+BIN = os.environ.get("DESKTOP2PAD", os.path.join(ROOT, "build", "desktop2pad"))
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 TOUCH_INFO = os.path.join(RUNTIME, "wup-desktop-touch")
 
@@ -151,24 +154,47 @@ def list_outputs():
     return set(re.findall(r"^Output:\s+\d+\s+(\S+)", out, re.M))
 
 
-def map_touch_to_output(output_name, attempts=[0]):
-    """Asigna el tactil virtual a un monitor (propiedad outputName de KWin)."""
-    attempts[0] += 1
+F_SETPIPE_SZ = 1031
+
+
+def grow_pipe(fd, target=1048576):
+    """Aumenta el buffer del pipe (hasta pipe-max-size) para reducir syscalls por frame."""
     try:
-        ev = open(TOUCH_INFO).read().strip()
-        bus.call_sync("org.kde.KWin", f"/org/kde/KWin/InputDevice/{ev}",
-                      "org.freedesktop.DBus.Properties", "Set",
-                      GLib.Variant("(ssv)", ("org.kde.KWin.InputDevice", "outputName",
-                                             GLib.Variant("s", output_name))),
-                      None, Gio.DBusCallFlags.NONE, 2000, None)
-        print(f"Tactil asignado a la salida {output_name}.", file=sys.stderr)
-        return False
-    except Exception:
-        if attempts[0] >= 90:
-            print("No pude asignar el tactil al monitor. Hazlo a mano: Ajustes del sistema -> "
-                  "Dispositivos de entrada -> Pantalla tactil -> Salida.", file=sys.stderr)
+        with open("/proc/sys/fs/pipe-max-size") as f:
+            target = min(target, int(f.read().strip()))
+    except (OSError, ValueError):
+        pass
+    try:
+        fcntl.fcntl(fd, F_SETPIPE_SZ, target)
+    except OSError:
+        pass
+
+
+def make_touch_mapper(output_name, max_attempts=360):
+    """Devuelve un callback para GLib.timeout_add que asigna el tactil virtual a un monitor."""
+    attempts = 0
+
+    def _try_map():
+        nonlocal attempts
+        attempts += 1
+        try:
+            with open(TOUCH_INFO) as f:
+                ev = f.read().strip()
+            bus.call_sync("org.kde.KWin", f"/org/kde/KWin/InputDevice/{ev}",
+                          "org.freedesktop.DBus.Properties", "Set",
+                          GLib.Variant("(ssv)", ("org.kde.KWin.InputDevice", "outputName",
+                                                 GLib.Variant("s", output_name))),
+                          None, Gio.DBusCallFlags.NONE, 2000, None)
+            print(f"Tactil asignado a la salida {output_name}.", file=sys.stderr)
             return False
-        return True   # reintentar en 1 s
+        except Exception:
+            if attempts >= max_attempts:
+                print("No pude asignar el tactil al monitor. Hazlo a mano: Ajustes del sistema -> "
+                      "Dispositivos de entrada -> Pantalla tactil -> Salida.", file=sys.stderr)
+                return False
+            return True
+
+    return _try_map
 
 
 # ------------------------------------------------------------------- main
@@ -192,7 +218,26 @@ def backend_flags(args):
     if args.accel_map: f += ["--accel-map", args.accel_map]
     if args.gyro_flip: f += ["--gyro-flip", args.gyro_flip]
     if args.accel_flip: f += ["--accel-flip", args.accel_flip]
+    if args.input_hz is not None: f += ["--input-hz", str(args.input_hz)]
     return f
+
+
+def video_pipeline_description(pw_fd, node_id, child_fd, use_hw=False):
+    """Construye el pipeline GStreamer de captura -> escalado 854x480 BGRA/BGRx -> fdsink."""
+    rate = "videorate drop-only=true max-rate=60 ! " if Gst.ElementFactory.find("videorate") else ""
+    if use_hw:
+        scale_conv = "vapostproc add-borders=true"
+    elif Gst.ElementFactory.find("videoconvertscale"):
+        scale_conv = "videoconvertscale add-borders=true n-threads=0 dither=none"
+    else:
+        scale_conv = "videoscale add-borders=true n-threads=0 ! videoconvert n-threads=0 dither=none"
+    return (
+        f"pipewiresrc fd={pw_fd} path={node_id} do-timestamp=true keepalive-time=1000 ! "
+        f"queue max-size-buffers=2 leaky=downstream ! {rate}{scale_conv} ! "
+        "video/x-raw,format={BGRA,BGRx},width=854,height=480,pixel-aspect-ratio=1/1 ! "
+        "queue max-size-buffers=1 leaky=downstream ! "
+        f"fdsink fd={child_fd} sync=false"
+    )
 
 
 def audio_pipeline_description(device, write_fd):
@@ -243,13 +288,26 @@ def prepare_image(path):
     if path.lower().endswith(".rgba"):
         return path
     out = os.path.join(RUNTIME, "wup-desktop-image.rgba")
+    meta_path = out + ".meta"
+    try:
+        st = os.stat(path)
+        meta = {"path": os.path.realpath(path), "mtime_ns": st.st_mtime_ns, "size": st.st_size}
+    except OSError:
+        meta = None
+    if meta and os.path.exists(out) and os.path.getsize(out) == 854 * 480 * 4:
+        try:
+            with open(meta_path) as f:
+                if json.load(f) == meta:
+                    return out
+        except (OSError, ValueError):
+            pass
     if Gst is None:
         print("Falta GStreamer para convertir la imagen; se usa la de por defecto "
               "(o pasa un .rgba crudo de 854x480).", file=sys.stderr)
         return None
     Gst.init(None)
     pipe = Gst.parse_launch(
-        "filesrc name=src ! decodebin ! videoconvert ! videoscale add-borders=true ! "
+        "filesrc name=src ! decodebin ! videoscale add-borders=true ! videoconvert dither=none ! "
         "video/x-raw,format=RGBA,width=854,height=480,pixel-aspect-ratio=1/1 ! "
         "filesink name=dst")
     pipe.get_by_name("src").set_property("location", path)
@@ -262,6 +320,12 @@ def prepare_image(path):
             not os.path.exists(out) or os.path.getsize(out) != 854 * 480 * 4:
         print(f"No pude convertir {path}; se usa la imagen de por defecto.", file=sys.stderr)
         return None
+    if meta:
+        try:
+            with open(meta_path, "w") as f:
+                json.dump(meta, f)
+        except OSError:
+            pass
     return out
 
 
@@ -345,6 +409,10 @@ def main():
     ap.add_argument("--gyro-flip", metavar="XYZ", help="invierte ejes del giroscopio, p. ej. xz")
     ap.add_argument("--accel-flip", metavar="XYZ", help="invierte ejes del acelerometro")
     ap.add_argument("--touch-output", help="nombre de la salida a la que asignar el tactil")
+    ap.add_argument("--hw-scale", action="store_true",
+                    help="escalar video en GPU con VA-API (vapostproc), con respaldo automatico a CPU")
+    ap.add_argument("--input-hz", type=int, metavar="HZ",
+                    help="frecuencia de muestreo de entrada y DSU en Hz (30..250, por defecto 180)")
     args = ap.parse_args()
     if args.audio_sink or args.audio_sink_default:
         args.audio_sink = True
@@ -363,8 +431,8 @@ def main():
     if not os.path.exists(BIN):
         sys.exit(f"No encuentro {BIN}. Ejecuta primero: sh build.sh")
     if "DESKTOP2PAD" not in os.environ:       # con un binario propio no se comprueba nada
-        sources = [os.path.join(HERE, n) for n in ("desktop2pad.c", "inputs.c", "inputs.h", "padmap.h",
-                                                   "audiopipe.h", "desktop.h")]
+        sources = [os.path.join(ROOT, "backend", n) for n in ("desktop2pad.c", "inputs.c", "inputs.h",
+                                                              "padmap.h", "audiopipe.h", "desktop.h")]
         newest = max((os.path.getmtime(p) for p in sources if os.path.exists(p)), default=0)
         if newest > os.path.getmtime(BIN):
             sys.exit("El binario desktop2pad es anterior a las fuentes (opciones nuevas como --screen-off, "
@@ -381,7 +449,11 @@ def main():
     init_bus()
     Gst.init(None)
     krfb = None
-    before = list_outputs()
+    need_touch_detect = (
+        (args.virtual or args.virtual_native)
+        and not args.no_input and not args.no_touch and not args.touch_output
+    )
+    before = list_outputs() if (args.virtual_native or need_touch_detect) else set()
     config = os.path.expanduser("~/.config")
     remember = not args.no_remember
 
@@ -410,8 +482,14 @@ def main():
     else:
         pw_fd, node_id = open_screencast(SRC_MONITOR, f"{config}/wup-desktop-token", remember)
 
-    time.sleep(1.0)
-    new_outputs = list_outputs() - before
+    new_outputs = set()
+    if need_touch_detect:
+        deadline = time.monotonic() + 1.0
+        while True:
+            new_outputs = list_outputs() - before
+            if new_outputs or time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
     # Solo en modo virtual: al compartir un monitor real o una ventana, KDE puede crear salidas
     # virtuales auxiliares (p. ej. 'Virtual-...konsole') que no son la pantalla a la que tocar.
     touch_target = args.touch_output or (
@@ -425,7 +503,7 @@ def main():
     except FileNotFoundError:
         pass
 
-    cmd = [BIN] + backend_flags(args)
+    cmd = [BIN, "--pixel-format", "bgra"] + backend_flags(args)
     audio_r = audio_w = None
     sink = None
     audio_device = args.audio_device
@@ -436,7 +514,7 @@ def main():
         else:
             try:
                 sink = wupclean.VirtualSink(args.audio_sink_default)
-                sink.create()
+                sink.create(purge=False)
                 audio_device = sink.monitor
                 print("Salida de audio «WUP GamePad» creada: elige en el mezclador de Plasma qué "
                       "aplicaciones suenan en ella" +
@@ -452,42 +530,78 @@ def main():
             cmd.append("--debug-audio")
     child = subprocess.Popen(cmd, stdin=subprocess.PIPE,
                              pass_fds=(audio_r,) if audio_r is not None else ())
+    grow_pipe(child.stdin.fileno())
     if audio_r is not None:
         os.close(audio_r)                      # el hijo ya tiene su copia
 
-    pipeline = Gst.parse_launch(
-        f"pipewiresrc fd={pw_fd} path={node_id} do-timestamp=true keepalive-time=100 ! "
-        "queue max-size-buffers=2 leaky=downstream ! "
-        "videoconvert ! videoscale add-borders=true ! "
-        "video/x-raw,format=RGBA,width=854,height=480,pixel-aspect-ratio=1/1 ! "
-        "queue max-size-buffers=1 leaky=downstream ! "
-        f"fdsink fd={child.stdin.fileno()} sync=false"
-    )
+    want_hw = bool(args.hw_scale)
+    if want_hw and Gst.ElementFactory.find("vapostproc") is None:
+        print("Escalado por GPU (--hw-scale) no disponible: falta el plugin vapostproc; sigo en CPU.",
+              file=sys.stderr)
+        want_hw = False
 
+    pw_fd_backup = os.dup(pw_fd) if want_hw else None
     loop = GLib.MainLoop()
+    pipe_state = {"pipe": None, "hw_active": False, "hw_announced": False}
+
+    def attach_pipeline(fd_for_pw, use_hw):
+        p = Gst.parse_launch(video_pipeline_description(fd_for_pw, node_id, child.stdin.fileno(), use_hw))
+        bus_p = p.get_bus()
+        bus_p.add_signal_watch()
+        bus_p.connect("message", on_message)
+        pipe_state["pipe"] = p
+        pipe_state["hw_active"] = use_hw
+        return p
 
     def on_message(_bus, msg):
-        if msg.type == Gst.MessageType.ERROR:
+        nonlocal pw_fd_backup
+        if msg.type == Gst.MessageType.STATE_CHANGED and msg.src == pipe_state["pipe"]:
+            _, new_st, _ = msg.parse_state_changed()
+            if new_st == Gst.State.PLAYING and pipe_state["hw_active"] and not pipe_state["hw_announced"]:
+                pipe_state["hw_announced"] = True
+                print("Escalado por GPU (VA-API / vapostproc) activo.", file=sys.stderr)
+        elif msg.type == Gst.MessageType.ERROR:
             err, dbg = msg.parse_error()
+            if pipe_state["hw_active"] and pw_fd_backup is not None:
+                print(f"Escalado por GPU (vapostproc) fallo ({err}); cambio automaticamente a CPU.",
+                      file=sys.stderr)
+                pipe_state["pipe"].set_state(Gst.State.NULL)
+                fallback_fd = pw_fd_backup
+                pw_fd_backup = None
+                try:
+                    attach_pipeline(fallback_fd, False).set_state(Gst.State.PLAYING)
+                except GLib.Error as e:
+                    print("Error de GStreamer en respaldo CPU:", e.message, file=sys.stderr)
+                    loop.quit()
+                return
             print("Error de GStreamer:", err, dbg, file=sys.stderr)
             loop.quit()
         elif msg.type == Gst.MessageType.EOS:
             loop.quit()
 
-    pipeline.get_bus().add_signal_watch()
-    pipeline.get_bus().connect("message", on_message)
+    try:
+        attach_pipeline(pw_fd, want_hw)
+    except GLib.Error as e:
+        if want_hw and pw_fd_backup is not None:
+            print(f"No pude iniciar vapostproc ({e.message}); cambio automaticamente a CPU.", file=sys.stderr)
+            fallback_fd = pw_fd_backup
+            pw_fd_backup = None
+            attach_pipeline(fallback_fd, False)
+        else:
+            raise
+
     GLib.child_watch_add(GLib.PRIORITY_DEFAULT, child.pid, lambda *_: loop.quit())
     unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda: loop.quit() or True)
     unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: loop.quit() or True)
 
     if not args.no_input and not args.no_touch:
         if touch_target:
-            GLib.timeout_add_seconds(1, map_touch_to_output, touch_target)
+            GLib.timeout_add(250, make_touch_mapper(touch_target))
         else:
             print("Tactil: asignalo a tu monitor en Ajustes -> Dispositivos de entrada -> "
                   "Pantalla tactil (o usa --touch-output NOMBRE).", file=sys.stderr)
 
-    pipeline.set_state(Gst.State.PLAYING)
+    pipe_state["pipe"].set_state(Gst.State.PLAYING)
     audio_pipe = None
     if audio_w is not None:
         def audio_dead():                      # cierra el extremo: el backend sigue con silencio
@@ -500,7 +614,13 @@ def main():
     try:
         loop.run()
     finally:
-        pipeline.set_state(Gst.State.NULL)
+        if pipe_state["pipe"] is not None:
+            pipe_state["pipe"].set_state(Gst.State.NULL)
+        if pw_fd_backup is not None:
+            try:
+                os.close(pw_fd_backup)
+            except OSError:
+                pass
         if audio_pipe is not None:
             audio_pipe.set_state(Gst.State.NULL)
         if audio_w is not None:

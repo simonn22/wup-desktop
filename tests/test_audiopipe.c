@@ -3,7 +3,7 @@
  */
 #include <stdio.h>
 #include <stdlib.h>
-#include "../audiopipe.h"
+#include "audiopipe.h"
 /* Simula: productor a 48000 Hz * (1+ppm) en rafagas de 480 muestras; consumidor 59.94 Hz. */
 int main(void){
     int fails = 0;
