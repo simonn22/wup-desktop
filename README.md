@@ -84,6 +84,7 @@ Common combinations:
 ./bin/wup-desktop --virtual --desktop-controls                  # with desktop controls
 ./bin/wup-desktop --virtual --hw-scale                          # GPU scaling (VA-API) with CPU fallback
 ./bin/wup-desktop --doctor                                      # system diagnostics (uinput, GStreamer, firewall...)
+./bin/wup-desktop --profile cemu                                # load a built-in preset (cemu, steam, second_screen) or saved profile
 ```
 
 The interface follows your system language (Spanish or English) by default. Change it with the selector at the
@@ -108,6 +109,7 @@ While it is held, the other buttons do not reach the virtual gamepad:
 | + R3 | Screenshot |
 | + up / down | GamePad screen brightness |
 | + ZL | Turn the GamePad screen off / on |
+| + L3 | Toggle mouse mode (left stick: cursor, right: scroll, A/ZR: left click, B/ZL: right click, X: middle, L/R: back/forward) |
 
 The keys are sent through a virtual keyboard ("WUP GamePad Escritorio").
 

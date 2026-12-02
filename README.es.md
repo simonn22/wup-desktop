@@ -83,6 +83,7 @@ Combinaciones habituales:
 ./bin/wup-desktop --virtual --desktop-controls            # con controles de escritorio
 ./bin/wup-desktop --virtual --hw-scale                    # escalado por GPU (VA-API) con respaldo a CPU
 ./bin/wup-desktop --doctor                                # diagnóstico del sistema (uinput, GStreamer, firewall...)
+./bin/wup-desktop --profile cemu                          # cargar preset integrado (cemu, steam, second_screen) o perfil guardado
 ```
 
 La interfaz sigue por defecto el idioma del sistema (español o inglés). Cámbialo con el selector de arriba a la
@@ -106,6 +107,7 @@ Mientras está pulsada, el resto de botones no llegan al mando virtual:
 | + R3 | Captura de pantalla |
 | + arriba / abajo | Brillo de la pantalla del GamePad |
 | + ZL | Apagar / encender la pantalla del GamePad |
+| + L3 | Activar / desactivar modo ratón (stick izq.: cursor, der.: rueda, A/ZR: izq., B/ZL: der, X: medio, L/R: atrás/adelante) |
 
 Las teclas salen por un teclado virtual («WUP GamePad Escritorio»).
 

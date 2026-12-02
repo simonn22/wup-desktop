@@ -85,6 +85,14 @@ EN = {
         'GPU scaling (VA-API / vapostproc, with automatic CPU fallback)',
     'Reduce el uso de CPU escalando la captura en la GPU cuando el driver VA-API lo soporta.':
         'Reduces CPU usage by scaling the capture on the GPU when the VA-API driver supports it.',
+    'Bitrate máx.:':
+        'Max bitrate:',
+    'Ancho de banda máximo del vídeo H.264 (bájalo si notas cortes en Wi-Fi saturado).':
+        'Maximum H.264 video bandwidth (lower it if you get stutters on congested Wi-Fi).',
+    'Calidad (CRF):':
+        'Quality (CRF):',
+    'Factor de calidad x264: menor = más nitidez, mayor = menos CPU y tráfico (por defecto 18).':
+        'x264 quality factor: lower = sharper, higher = less CPU and bandwidth (default 18).',
     'Imagen para «solo mando»:':
         'Image for “gamepad only”:',
     '(imagen por defecto: silueta de un mando)':
@@ -121,8 +129,8 @@ EN = {
         'Reconnect automatically if the GamePad is lost',
     'Controles de escritorio con una tecla modificadora del GamePad':
         'Desktop controls with a GamePad modifier key',
-    'Modificador solo: lanzador. + PLUS/MINUS volumen, X silencio, A play/pausa, izquierda/derecha pista, R3 captura, arriba/abajo brillo del GamePad.':
-        'Modifier alone: launcher. + PLUS/MINUS volume, X mute, A play/pause, left/right track, R3 screenshot, up/down GamePad brightness.',
+    'Modificador solo: lanzador. + PLUS/MINUS volumen, X silencio, A play/pausa, izquierda/derecha pista, R3 captura, arriba/abajo brillo, ZL pantalla, L3 modo ratón.':
+        'Modifier alone: launcher. + PLUS/MINUS volume, X mute, A play/pause, left/right track, R3 screenshot, up/down brightness, ZL screen, L3 mouse mode.',
     'TV (recomendado: ningún juego la usa)':
         'TV (recommended: no game uses it)',
     'HOME (deja de llegar a los juegos)':
@@ -311,4 +319,46 @@ EN = {
         'Language',
     'El idioma cambiará la próxima vez que abras la aplicación.':
         'The language will change the next time you open the application.',
+    'Perfil:':
+        'Profile:',
+    'Cargar':
+        'Load',
+    'Guardar como…':
+        'Save as…',
+    'Borrar':
+        'Delete',
+    '(Configuración actual)':
+        '(Current settings)',
+    'Preset: {name}':
+        'Preset: {name}',
+    'CEMU / Wii U (monitor virtual + táctil + audio + letras Nintendo)':
+        'Cemu / Wii U (virtual monitor + touch + audio + Nintendo letters)',
+    'Solo mando + auriculares (pantalla apagada + Xbox + audio exclusivo)':
+        'Gamepad only + headphones (screen off + Xbox + exclusive audio)',
+    'Segunda pantalla / Escritorio (monitor virtual + táctil + controles)':
+        'Second screen / Desktop (virtual monitor + touch + desktop controls)',
+    'Guardar perfil':
+        'Save profile',
+    'Nombre del perfil:':
+        'Profile name:',
+    'Perfil «{name}» guardado.':
+        'Profile “{name}” saved.',
+    'Perfil «{name}» borrado.':
+        'Profile “{name}” deleted.',
+    'Perfil «{name}» cargado.':
+        'Profile “{name}” loaded.',
+    'Minimizar a la bandeja del sistema al cerrar la ventana':
+        'Minimize to the system tray when closing the window',
+    'Mostrar / Ocultar ventana':
+        'Show / Hide window',
+    'Perfiles':
+        'Profiles',
+    'Brillo':
+        'Brightness',
+    'Salir':
+        'Quit',
+    'Modo ratón activado (stick izq.: cursor, der.: rueda, A/ZR: izq., B/ZL: der).':
+        'Mouse mode enabled (left stick: cursor, right: scroll, A/ZR: left click, B/ZL: right click).',
+    'Modo ratón desactivado.':
+        'Mouse mode disabled.',
 }

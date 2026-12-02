@@ -78,8 +78,19 @@ static pthread_cond_t frame_cv = PTHREAD_COND_INITIALIZER;
 
 static void on_signal(int sig) { (void)sig; stop = 1; }
 
-typedef struct { wupstream *pad; int backlight; int off; } dctx_t;   /* level: ultimo brillo 1..6; off: apagada por nosotros */
+typedef struct { wupstream *pad; int backlight; int off; int mouse_on; int mouse_pulse; } dctx_t;   /* level: ultimo brillo 1..6; off: apagada por nosotros */
 static void desk_key(void *c, int k) { (void)c; inputs_key_tap(k); }
+static void desk_mouse(void *c, int on)
+{
+    dctx_t *d = c;
+    d->mouse_on = on;
+    d->mouse_pulse = on ? 2 : 1;
+    if (!on) inputs_mouse_release();
+    fprintf(stderr, "Modo raton %s.\n",
+            on ? "activado (stick izq: cursor, der: rueda, A/ZR: izq, B/ZL: der, X: medio, L/R: atras/adelante)"
+               : "desactivado");
+    printf("S mouse %d\n", on);
+}
 static void desk_bl(void *c, int delta)
 {
     dctx_t *d = c;
@@ -340,6 +351,7 @@ int main(int argc, char **argv)
         .abxy_letters = letters,
         .rumble_strength = rumble_strength,
         .telemetry = telemetry,
+        .touch_rect = { 0.0f, 0.0f, 1.0f, 1.0f },
         .req_screen = -1,
     };
     int ctrl_fd = ctrl_open(ctrl_sock);
@@ -368,7 +380,7 @@ int main(int argc, char **argv)
     double audio_report = now_s();
 
     desk_t desk;
-    dctx_t dctx = { NULL, 3, 0 };
+    dctx_t dctx = { NULL, 3, 0, 0, 0 };
     if (screen_off && !no_video) {
         fprintf(stderr, "--screen-off solo tiene sentido en modo solo mando; lo ignoro.\n");
         screen_off = 0;
@@ -403,9 +415,10 @@ int main(int argc, char **argv)
                 inputs_init(ctrl.abxy_letters, touch_info, use_touch);
                 if (desktop && inputs_enable_desktop() == 0) {
                     desk_init(&desk, desktop_mod, desk_key, desk_bl, &dctx);
+                    desk_set_mouse_cb(&desk, desk_mouse);
                     desk_on = 1;
                     fprintf(stderr, "Controles de escritorio: %s solo = lanzador; %s + PLUS/MINUS volumen, "
-                            "X silencio, A play/pausa, izq/der pista, R3 captura, arriba/abajo brillo del pad.\n",
+                            "X silencio, A play/pausa, izq/der pista, R3 captura, arriba/abajo brillo, ZL pantalla, L3 modo raton.\n",
                             desktop_mod == WUPSTREAM_TV ? "TV" : "HOME", desktop_mod == WUPSTREAM_TV ? "TV" : "HOME");
                 }
             } else if (desktop) {
@@ -560,15 +573,31 @@ int main(int argc, char **argv)
             if (use_input) {
                 /* Controles de escritorio: los botones de un acorde no llegan al juego */
                 wupstream_input_t eff = in;
-                if (desk_on) eff.buttons &= ~desk_update(&desk, in.buttons, t);
+                if (desk_on) {
+                    eff.buttons &= ~desk_update(&desk, in.buttons, t);
+                    if (dctx.mouse_pulse) {
+                        pulse_until = t + (dctx.mouse_pulse == 2 ? 0.14 : 0.06);
+                        dctx.mouse_pulse = 0;
+                    }
+                }
                 pad_state_t st;
                 pad_from_lib(&eff, &st, bias, ctrl.gyro_dps_per_unit, ctrl.stick_deadzone);
+                pad_apply_touch_rect(&st, ctrl.touch_rect);
                 for (int i = 0; i < 3; i++)
                     if (!calibrated || (st.gyro[i] < ctrl.gyro_deadzone && st.gyro[i] > -ctrl.gyro_deadzone)) st.gyro[i] = 0;
                 remap_and_flip(st.gyro, ctrl.axis_map, ctrl.gyro_sign);
                 remap_and_flip(st.accel, ctrl.have_accel_map ? ctrl.accel_map : ctrl.axis_map, ctrl.accel_sign);
-                inputs_update(&st);
-                last_st = st;
+                if (desk_on && desk.mouse_on) {
+                    if (!desk.down) inputs_mouse_update(&st, dt);
+                    pad_state_t neutral = st;
+                    neutral.btn = 0;
+                    neutral.lx = neutral.ly = neutral.rx = neutral.ry = 0.0f;
+                    inputs_update(&neutral);
+                    last_st = neutral;
+                } else {
+                    inputs_update(&st);
+                    last_st = st;
+                }
             }
             /* Vibracion: la piden los juegos (mando virtual), la prueba de arranque o un pulso en vivo */
             {
@@ -642,6 +671,12 @@ int main(int argc, char **argv)
 
         /* fin de la conexion: dejar todo en reposo para que no se quede nada "pulsado" */
         dctx.pad = NULL;
+        if (dctx.mouse_on) {
+            inputs_mouse_release();
+            dctx.mouse_on = 0;
+            if (desk_on) desk.mouse_on = 0;
+            printf("S mouse 0\n");
+        }
         if (dctx.off) { wupstream_backlight(pad, dctx.backlight, 0); dctx.off = 0; }
         if (last_rumble) wupstream_rumble(pad, 0);
         if (use_input) {        /* en reposo, pero conservando la gravedad: acel (0,0,0) rompe la fusion de CEMU */

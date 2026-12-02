@@ -14,6 +14,7 @@ GPL-3.0-or-later
 """
 import json
 import os
+import re
 import socket
 from dataclasses import dataclass, field, asdict
 
@@ -21,8 +22,54 @@ from wup_desktop import ROOT
 
 CONFIG_DIR = os.path.expanduser("~/.config/wup-desktop")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
+PROFILES_DIR = os.path.join(CONFIG_DIR, "profiles")
 DEFAULTS_FILE = os.path.join(ROOT, "config", "defaults.json")
 CTRL_SOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "wup-desktop-ctrl.sock")
+
+BUILTIN_PRESETS = {
+    "cemu": (
+        "CEMU / Wii U (monitor virtual + táctil + audio + letras Nintendo)",
+        {
+            "mode": "virtual",
+            "input": True,
+            "touch": True,
+            "abxy_letters": True,
+            "audio": True,
+            "audio_sink": True,
+            "audio_sink_default": False,
+            "desktop_controls": True,
+            "screen_off": False,
+        },
+    ),
+    "steam": (
+        "Solo mando + auriculares (pantalla apagada + Xbox + audio exclusivo)",
+        {
+            "mode": "gamepad",
+            "input": True,
+            "touch": False,
+            "abxy_letters": False,
+            "audio": True,
+            "audio_sink": True,
+            "audio_sink_default": True,
+            "desktop_controls": True,
+            "screen_off": True,
+        },
+    ),
+    "second_screen": (
+        "Segunda pantalla / Escritorio (monitor virtual + táctil + controles)",
+        {
+            "mode": "virtual",
+            "input": True,
+            "touch": True,
+            "abxy_letters": False,
+            "audio": False,
+            "audio_sink": False,
+            "audio_sink_default": False,
+            "desktop_controls": True,
+            "screen_off": False,
+        },
+    ),
+}
 
 MODES = {
     "monitor": "Monitor real",
@@ -38,6 +85,8 @@ class Config:
     mode: str = "monitor"
     remember_source: bool = True        # recordar el monitor elegido anteriormente (restore_token)
     hw_scale: bool = False              # escalar video en GPU con VA-API (vapostproc) y respaldo CPU
+    video_kbps: int = 10000             # bitrate maximo H.264 para libwupstream (2000..15000 kbps)
+    video_crf: int = 18                 # calidad x264 CRF para libwupstream (12..30, menor = mas calidad)
     input_hz: int = 180                 # frecuencia de muestreo de entrada / DSU (30..250 Hz)
     abxy_letters: bool = False          # False = posiciones Xbox
     touch: bool = True                  # tactil como pantalla tactil del escritorio
@@ -46,6 +95,7 @@ class Config:
     desktop_controls: bool = False      # una tecla del pad hace de modificador: volumen, lanzador...
     desktop_key: str = "tv"             # "tv" o "home"
     language: str = ""                  # idioma de la GUI: "es", "en"; vacio = el del sistema
+    minimize_to_tray: bool = False      # ocultar la ventana a la bandeja del sistema al cerrar
     audio: bool = False                 # mandar el audio del PC al GamePad
     audio_sink: bool = False            # salida virtual «WUP GamePad» (el PC no suena)
     audio_sink_default: bool = False    # ponerla como predeterminada durante la sesion
@@ -64,12 +114,7 @@ class Config:
     touch_output: str = ""              # salida de KWin para el tactil (vacio = automatico)
     extra: dict = field(default_factory=dict)
 
-    def _overlay(self, path):
-        try:
-            with open(path) as f:
-                data = json.load(f)
-        except (OSError, ValueError):
-            return False
+    def _apply_dict(self, data):
         if not isinstance(data, dict):
             return False
         for k, v in data.items():
@@ -89,6 +134,14 @@ class Config:
                 setattr(self, k, v)
         return True
 
+    def _overlay(self, path):
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return False
+        return self._apply_dict(data)
+
     @classmethod
     def load(cls, path=CONFIG_FILE, defaults=DEFAULTS_FILE):
         cfg = cls()
@@ -104,6 +157,62 @@ class Config:
         with open(tmp, "w") as f:
             json.dump(asdict(self), f, indent=2)
         os.replace(tmp, path)
+
+
+# ------------------------------------------------------------------ perfiles
+
+def _profile_slug(name):
+    slug = re.sub(r"[^A-Za-z0-9._ -]+", "_", (name or "").strip()).strip(". ")
+    return slug
+
+
+def list_profiles(profiles_dir=PROFILES_DIR):
+    """Nombres de perfiles guardados por el usuario (ordenados)."""
+    try:
+        entries = os.listdir(profiles_dir)
+    except OSError:
+        return []
+    return sorted(e[:-5] for e in entries if e.endswith(".json") and not e.startswith("."))
+
+
+def save_profile(name, cfg, profiles_dir=PROFILES_DIR):
+    """Guarda `cfg` como perfil de usuario y devuelve el nombre normalizado."""
+    slug = _profile_slug(name)
+    if not slug:
+        raise ValueError("Nombre de perfil vacío")
+    path = os.path.join(profiles_dir, f"{slug}.json")
+    cfg.save(path)
+    return slug
+
+
+def load_profile(name, base_cfg=None, profiles_dir=PROFILES_DIR):
+    """Carga un perfil de usuario o preset integrado sobre `base_cfg` (conservando calibracion)."""
+    cfg = Config(**asdict(base_cfg)) if base_cfg is not None else Config.load()
+    slug = _profile_slug(name)
+    if slug:
+        path = os.path.join(profiles_dir, f"{slug}.json")
+        if os.path.exists(path):
+            cfg._overlay(path)
+            if cfg.mode not in MODES:
+                cfg.mode = "monitor"
+            return cfg
+    if name in BUILTIN_PRESETS:
+        cfg._apply_dict(BUILTIN_PRESETS[name][1])
+        return cfg
+    raise KeyError(name)
+
+
+def delete_profile(name, profiles_dir=PROFILES_DIR):
+    """Borra un perfil guardado por el usuario. Devuelve True si existia."""
+    slug = _profile_slug(name)
+    if not slug:
+        return False
+    path = os.path.join(profiles_dir, f"{slug}.json")
+    try:
+        os.remove(path)
+        return True
+    except OSError:
+        return False
 
 
 def _axes_ok(s):
@@ -130,6 +239,13 @@ def build_args(cfg, telemetry=True, force_gamepad=False):
         a.append("--no-remember")
     if cfg.hw_scale and mode != "gamepad":
         a.append("--hw-scale")
+    if mode != "gamepad":
+        kbps = max(2000, min(15000, int(cfg.video_kbps)))
+        crf = max(12, min(30, int(cfg.video_crf)))
+        if kbps != 10000:
+            a += ["--video-kbps", str(kbps)]
+        if crf != 18:
+            a += ["--video-crf", str(crf)]
     if cfg.input_hz:
         a += ["--input-hz", str(max(30, min(250, int(cfg.input_hz))))]
     if telemetry:
@@ -249,6 +365,23 @@ def live_config_commands(cfg):
 def send_live_config(cfg, sock_path=CTRL_SOCK):
     """Envia todos los ajustes en vivo en un solo datagrama."""
     return send_ctrl("\n".join(live_config_commands(cfg)), sock_path=sock_path)
+
+
+def compute_touch_rect(src_w, src_h, dst_w=854, dst_h=480):
+    """Area util normalizada (x0, y0, x1, y1) del video escalado con add-borders=true."""
+    if not src_w or not src_h or src_w <= 0 or src_h <= 0:
+        return (0.0, 0.0, 1.0, 1.0)
+    src_ar = float(src_w) / float(src_h)
+    dst_ar = float(dst_w) / float(dst_h)
+    if abs(src_ar - dst_ar) < 0.01:
+        return (0.0, 0.0, 1.0, 1.0)
+    if src_ar > dst_ar:                         # letterbox (bandas arriba y abajo)
+        active_h = dst_ar / src_ar
+        margin = (1.0 - active_h) * 0.5
+        return (0.0, margin, 1.0, 1.0 - margin)
+    active_w = src_ar / dst_ar                  # pillarbox (bandas izquierda y derecha)
+    margin = (1.0 - active_w) * 0.5
+    return (margin, 0.0, 1.0 - margin, 1.0)
 
 
 def parse_battery_status(words):

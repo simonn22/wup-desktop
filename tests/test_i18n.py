@@ -51,6 +51,7 @@ for node in ast.walk(tree):
                 and isinstance(node.args[1], ast.Constant):
             used.add(node.args[1].value)
 used |= set(wupcore.MODES.values())              # etiquetas que la GUI traduce dinamicamente
+used |= {label for label, _ in wupcore.BUILTIN_PRESETS.values()}
 
 missing = sorted(k for k in used if k not in i18n.EN)
 check("todos los tr() del codigo tienen traduccion al ingles", not missing, repr(missing[:3]))
@@ -145,7 +146,8 @@ def run_window(lang):
     REC.clear()
     win = gui.MainWindow()
     for st in (["connected"], ["calibrated", "1"], ["battery", "80", "1", "1", "4", "0"],
-               ["battery", "12", "0", "0", "3", "1"], ["searching"], ["lost"], ["nopad"], ["closed"]):
+               ["battery", "12", "0", "0", "3", "1"], ["mouse", "1"], ["mouse", "0"],
+               ["searching"], ["lost"], ["nopad"], ["closed"]):
         win._on_status(st)
     win._on_state(True)
     win._on_state(False)

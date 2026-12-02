@@ -44,8 +44,10 @@ void inputs_set_rumble_strength(int strength_pct);  /* 0..100 (por defecto 100) 
 void inputs_set_abxy_letters(int abxy_letters);     /* 0 = Xbox, 1 = letras impresas */
 void inputs_close(void);
 
-/* Teclado virtual para los controles de escritorio (volumen, lanzador, multimedia...). */
+/* Teclado y raton virtuales para los controles de escritorio (volumen, lanzador, modo raton...). */
 int  inputs_enable_desktop(void);
 void inputs_key_tap(int linux_key_code);     /* pulsa y suelta una tecla de <linux/input-event-codes.h> */
+void inputs_mouse_update(const pad_state_t *s, double dt);
+void inputs_mouse_release(void);
 
 #endif

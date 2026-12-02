@@ -19,6 +19,7 @@
  *   backlight <1..6>
  *   screen <0|1|toggle>
  *   telemetry <0|1>
+ *   touch-rect <x0> <y0> <x1> <y1>
  *
  * Sin dependencias de uinput ni libwupstream para poder probarla sola (tests/test_ctrl.c).
  * GPL-3.0-or-later
@@ -44,6 +45,7 @@ typedef struct {
     int abxy_letters;
     int rumble_strength;
     int telemetry;
+    float touch_rect[4];     /* x0, y0, x1, y1 normalizados (area util sin bandas negras) */
 
     /* peticiones puntuales que consume el bucle principal */
     int req_abxy;
@@ -156,6 +158,17 @@ static inline int ctrl_apply_line(ctrl_state_t *st, const char *line)
     }
     if (!strcmp(cmd, "telemetry")) {
         st->telemetry = atoi(arg) ? 1 : 0;
+        return 1;
+    }
+    if (!strcmp(cmd, "touch-rect")) {
+        float x0, y0, x1, y1;
+        if (sscanf(line, "%31s %f %f %f %f", cmd, &x0, &y0, &x1, &y1) != 5) return 0;
+        if (x0 < 0.0f || y0 < 0.0f || x1 > 1.0f || y1 > 1.0f) return 0;
+        if (x1 - x0 < 0.05f || y1 - y0 < 0.05f) return 0;
+        st->touch_rect[0] = x0;
+        st->touch_rect[1] = y0;
+        st->touch_rect[2] = x1;
+        st->touch_rect[3] = y1;
         return 1;
     }
     return 0;

@@ -88,4 +88,27 @@ static inline void pad_from_lib(const wupstream_input_t *in, pad_state_t *s,
     s->plugged  = in->plugged ? 1 : 0;
 }
 
+/* Remapea coordenadas tactiles desde el area util del video (sin bandas negras de letterbox/pillarbox)
+ * al rango completo 0..1 del escritorio. Los toques sobre las bandas negras se descartan. */
+static inline void pad_apply_touch_rect(pad_state_t *s, const float rect[4])
+{
+    if (!s->touching) return;
+    float x0 = rect[0], y0 = rect[1], x1 = rect[2], y1 = rect[3];
+    if (x0 <= 0.0f && y0 <= 0.0f && x1 >= 1.0f && y1 >= 1.0f) return;
+    float w = x1 - x0, h = y1 - y0;
+    if (w <= 0.01f || h <= 0.01f) return;
+    float nx = (s->tx - x0) / w;
+    float ny = (s->ty - y0) / h;
+    if (nx < -0.02f || nx > 1.02f || ny < -0.02f || ny > 1.02f) {
+        s->touching = 0;
+        return;
+    }
+    if (nx < 0.0f) nx = 0.0f;
+    if (nx > 1.0f) nx = 1.0f;
+    if (ny < 0.0f) ny = 0.0f;
+    if (ny > 1.0f) ny = 1.0f;
+    s->tx = nx;
+    s->ty = ny;
+}
+
 #endif

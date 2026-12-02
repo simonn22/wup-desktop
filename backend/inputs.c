@@ -20,6 +20,7 @@
 #include <limits.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,7 +32,7 @@
 
 #define TOUCH_RES 4095
 
-static int g_pad = -1, g_touch = -1, g_sock = -1, g_kbd = -1;
+static int g_pad = -1, g_touch = -1, g_sock = -1, g_kbd = -1, g_mouse = -1;
 static int g_letters = 0;
 
 /* ---------------------------------------------------------------- uinput */
@@ -527,10 +528,98 @@ static int make_kbd(void)
     return fd;
 }
 
+static const uint16_t mouse_btns[5] = { BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE, BTN_EXTRA };
+static int g_mbtn[5];
+static double g_mx_acc, g_my_acc, g_wx_acc, g_wy_acc;
+
+static int make_mouse(void)
+{
+    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (fd < 0) { perror("abrir /dev/uinput"); return -1; }
+    ioctl(fd, UI_SET_EVBIT, EV_KEY);
+    for (size_t i = 0; i < 5; i++) ioctl(fd, UI_SET_KEYBIT, mouse_btns[i]);
+    ioctl(fd, UI_SET_EVBIT, EV_REL);
+    ioctl(fd, UI_SET_RELBIT, REL_X);
+    ioctl(fd, UI_SET_RELBIT, REL_Y);
+    ioctl(fd, UI_SET_RELBIT, REL_WHEEL);
+    ioctl(fd, UI_SET_RELBIT, REL_HWHEEL);
+    if (ui_create(fd, "WUP GamePad Raton", 0x057e, 0x0344, 0) < 0) { close(fd); return -1; }
+    return fd;
+}
+
+static double mouse_curve(float v)
+{
+    double a = fabs((double)v);
+    double m = 0.35 * a + 0.65 * a * a;
+    return v >= 0.0f ? m : -m;
+}
+
+void inputs_mouse_release(void)
+{
+    g_mx_acc = g_my_acc = g_wx_acc = g_wy_acc = 0.0;
+    if (g_mouse < 0) return;
+    ui_batch_t b = { .n = 0 };
+    for (int i = 0; i < 5; i++) {
+        if (g_mbtn[i]) {
+            ui_push(&b, EV_KEY, mouse_btns[i], 0);
+            g_mbtn[i] = 0;
+        }
+    }
+    if (b.n) {
+        ui_push(&b, EV_SYN, SYN_REPORT, 0);
+        ui_flush(g_mouse, &b);
+    }
+}
+
+void inputs_mouse_update(const pad_state_t *s, double dt)
+{
+    if (g_mouse < 0) return;
+    if (dt < 0.001) dt = 0.001;
+    if (dt > 0.05) dt = 0.05;
+
+    ui_batch_t b = { .n = 0 };
+    const double cursor_speed = 950.0;      /* px/s a tope */
+    const double wheel_speed = 14.0;        /* pasos/s a tope */
+
+    g_mx_acc += mouse_curve(s->lx) * cursor_speed * dt;
+    g_my_acc += -mouse_curve(s->ly) * cursor_speed * dt;
+    int dx = (int)g_mx_acc; g_mx_acc -= dx;
+    int dy = (int)g_my_acc; g_my_acc -= dy;
+    if (dx) ui_push(&b, EV_REL, REL_X, dx);
+    if (dy) ui_push(&b, EV_REL, REL_Y, dy);
+
+    g_wy_acc += mouse_curve(s->ry) * wheel_speed * dt;
+    g_wx_acc += mouse_curve(s->rx) * wheel_speed * dt;
+    int wy = (int)g_wy_acc; g_wy_acc -= wy;
+    int wx = (int)g_wx_acc; g_wx_acc -= wx;
+    if (wy) ui_push(&b, EV_REL, REL_WHEEL, wy);
+    if (wx) ui_push(&b, EV_REL, REL_HWHEEL, wx);
+
+    int want[5] = {
+        (s->btn & (PB_A | PB_ZR)) != 0,
+        (s->btn & (PB_B | PB_ZL)) != 0,
+        (s->btn & PB_X) != 0,
+        (s->btn & PB_L) != 0,
+        (s->btn & PB_R) != 0,
+    };
+    for (int i = 0; i < 5; i++) {
+        if (want[i] != g_mbtn[i]) {
+            ui_push(&b, EV_KEY, mouse_btns[i], want[i]);
+            g_mbtn[i] = want[i];
+        }
+    }
+    if (b.n) {
+        ui_push(&b, EV_SYN, SYN_REPORT, 0);
+        ui_flush(g_mouse, &b);
+    }
+}
+
 int inputs_enable_desktop(void)
 {
     if (g_kbd < 0) g_kbd = make_kbd();
+    if (g_mouse < 0) g_mouse = make_mouse();
     if (g_kbd >= 0) fprintf(stderr, "Teclado virtual de escritorio creado.\n");
+    if (g_mouse >= 0) fprintf(stderr, "Raton virtual de escritorio creado.\n");
     return g_kbd >= 0 ? 0 : -1;
 }
 
@@ -583,6 +672,7 @@ void inputs_close(void)
     if (g_pad >= 0)   { ioctl(g_pad, UI_DEV_DESTROY);   close(g_pad); }
     if (g_touch >= 0) { ioctl(g_touch, UI_DEV_DESTROY); close(g_touch); }
     if (g_kbd >= 0)   { ioctl(g_kbd, UI_DEV_DESTROY);   close(g_kbd); }
+    if (g_mouse >= 0) { inputs_mouse_release(); ioctl(g_mouse, UI_DEV_DESTROY); close(g_mouse); }
     if (g_sock >= 0)  close(g_sock);
-    g_pad = g_touch = g_sock = g_kbd = -1;
+    g_pad = g_touch = g_sock = g_kbd = g_mouse = -1;
 }

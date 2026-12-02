@@ -181,5 +181,50 @@ with tempfile.TemporaryDirectory() as tmp:
     check("send_ctrl devuelve False si el socket no existe",
           not core.send_ctrl("telemetry 1", sock_path=os.path.join(tmp, "noexiste.sock")))
 
+# ------------------------------------------------------------ touch_rect & video quality
+check("compute_touch_rect 16:9 -> identidad",
+      core.compute_touch_rect(1920, 1080) == (0.0, 0.0, 1.0, 1.0))
+r_1610 = core.compute_touch_rect(1920, 1200)
+check("compute_touch_rect 16:10 -> pillarbox simetrico",
+      r_1610[1] == 0.0 and r_1610[3] == 1.0 and 0.04 < r_1610[0] < 0.06
+      and abs((r_1610[0] + r_1610[2]) - 1.0) < 1e-6, repr(r_1610))
+r_219 = core.compute_touch_rect(2560, 1080)
+check("compute_touch_rect 21:9 -> letterbox simetrico",
+      r_219[0] == 0.0 and r_219[2] == 1.0 and 0.10 < r_219[1] < 0.15
+      and abs((r_219[1] + r_219[3]) - 1.0) < 1e-6, repr(r_219))
+
+args_vid = core.build_args(core.Config(mode="monitor", video_kbps=6000, video_crf=22))
+check("video_kbps y video_crf se pasan en modo monitor",
+      "--video-kbps" in args_vid and "6000" in args_vid and "--video-crf" in args_vid and "22" in args_vid,
+      repr(args_vid))
+args_def = core.build_args(core.Config(mode="monitor"))
+check("valores por defecto de video no añaden flags extra",
+      "--video-kbps" not in args_def and "--video-crf" not in args_def)
+
+# ------------------------------------------------------------ profiles & presets
+with tempfile.TemporaryDirectory() as pdir:
+    base = core.Config(axis_map="yzx", gyro_scale=129.8, gyro_flip="x", language="en")
+    cemu = core.load_profile("cemu", base_cfg=base, profiles_dir=pdir)
+    check("preset cemu activa virtual + abxy_letters + audio y conserva calibracion",
+          cemu.mode == "virtual" and cemu.abxy_letters and cemu.audio and cemu.audio_sink
+          and cemu.axis_map == "yzx" and cemu.gyro_scale == 129.8 and cemu.language == "en")
+    steam = core.load_profile("steam", base_cfg=base, profiles_dir=pdir)
+    check("preset steam activa gamepad + screen_off + audio_sink_default",
+          steam.mode == "gamepad" and steam.screen_off and steam.audio and steam.audio_sink_default
+          and not steam.abxy_letters and steam.gyro_flip == "x")
+
+    saved = core.save_profile("Mi Juego / 3DS", core.Config(mode="window", video_kbps=5000), profiles_dir=pdir)
+    check("save_profile normaliza el nombre y list_profiles lo devuelve",
+          saved in core.list_profiles(profiles_dir=pdir), repr(saved))
+    loaded = core.load_profile(saved, base_cfg=base, profiles_dir=pdir)
+    check("load_profile recupera el perfil de usuario", loaded.mode == "window" and loaded.video_kbps == 5000)
+    check("delete_profile elimina el perfil",
+          core.delete_profile(saved, profiles_dir=pdir) and saved not in core.list_profiles(profiles_dir=pdir))
+    try:
+        core.load_profile("no_existe_xyz", base_cfg=base, profiles_dir=pdir)
+        check("perfil desconocido lanza KeyError", False)
+    except KeyError:
+        check("perfil desconocido lanza KeyError", True)
+
 print("\ntodo correcto" if not fails else f"\n{fails} FALLOS")
 sys.exit(1 if fails else 0)

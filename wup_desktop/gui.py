@@ -22,12 +22,12 @@ import threading
 import time
 
 from PySide6.QtCore import QEvent, QPointF, QProcess, QRectF, Qt, QTimer, Signal, QObject
-from PySide6.QtGui import QColor, QPainter, QPalette, QPen
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSpinBox, QTabWidget,
-    QVBoxLayout, QWidget,
+    QGridLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QRadioButton, QSpinBox,
+    QSystemTrayIcon, QTabWidget, QVBoxLayout, QWidget,
 )
 
 if __package__ in (None, ""):
@@ -248,6 +248,22 @@ class HomeTab(QWidget):
         cfg = win.cfg
         lay = QVBoxLayout(self)
 
+        prow = QHBoxLayout()
+        prow.addWidget(QLabel(tr("Perfil:")))
+        self.profile_box = QComboBox()
+        self.profile_box.currentIndexChanged.connect(self._update_profile_buttons)
+        self.profile_load = QPushButton(tr("Cargar"))
+        self.profile_load.clicked.connect(self._load_selected_profile)
+        self.profile_save = QPushButton(tr("Guardar como…"))
+        self.profile_save.clicked.connect(self._save_profile_as)
+        self.profile_del = QPushButton(tr("Borrar"))
+        self.profile_del.clicked.connect(self._delete_selected_profile)
+        prow.addWidget(self.profile_box, 1)
+        prow.addWidget(self.profile_load)
+        prow.addWidget(self.profile_save)
+        prow.addWidget(self.profile_del)
+        lay.addLayout(prow)
+
         box = QGroupBox(tr("Qué mostrar en el GamePad"))
         bl = QVBoxLayout(box)
         self.modes = {}
@@ -263,6 +279,25 @@ class HomeTab(QWidget):
         self.hw_scale.setToolTip(tr("Reduce el uso de CPU escalando la captura en la GPU cuando el driver VA-API lo soporta."))
         self.hw_scale.setChecked(cfg.hw_scale)
         bl.addWidget(self.hw_scale)
+        vrow = QHBoxLayout()
+        vrow.addWidget(QLabel(tr("Bitrate máx.:")))
+        self.video_kbps = QSpinBox()
+        self.video_kbps.setRange(2000, 15000)
+        self.video_kbps.setSingleStep(1000)
+        self.video_kbps.setSuffix(" kbps")
+        self.video_kbps.setValue(max(2000, min(15000, int(cfg.video_kbps))))
+        self.video_kbps.setToolTip(tr("Ancho de banda máximo del vídeo H.264 (bájalo si notas cortes en Wi-Fi saturado)."))
+        vrow.addWidget(self.video_kbps)
+        vrow.addSpacing(12)
+        vrow.addWidget(QLabel(tr("Calidad (CRF):")))
+        self.video_crf = QSpinBox()
+        self.video_crf.setRange(12, 30)
+        self.video_crf.setSingleStep(1)
+        self.video_crf.setValue(max(12, min(30, int(cfg.video_crf))))
+        self.video_crf.setToolTip(tr("Factor de calidad x264: menor = más nitidez, mayor = menos CPU y tráfico (por defecto 18)."))
+        vrow.addWidget(self.video_crf)
+        vrow.addStretch(1)
+        bl.addLayout(vrow)
         lay.addWidget(box)
 
         row = QHBoxLayout()
@@ -320,7 +355,7 @@ class HomeTab(QWidget):
         self.reconnect.setChecked(cfg.reconnect)
         self.desktop = QCheckBox(tr("Controles de escritorio con una tecla modificadora del GamePad"))
         self.desktop.setToolTip(tr("Modificador solo: lanzador. + PLUS/MINUS volumen, X silencio, A play/pausa, "
-                                "izquierda/derecha pista, R3 captura, arriba/abajo brillo del GamePad."))
+                                "izquierda/derecha pista, R3 captura, arriba/abajo brillo, ZL pantalla, L3 modo ratón."))
         self.desktop.setChecked(cfg.desktop_controls)
         self.desktop_key = QComboBox()
         self.desktop_key.addItems([tr("TV (recomendado: ningún juego la usa)"), tr("HOME (deja de llegar a los juegos)")])
@@ -335,6 +370,9 @@ class HomeTab(QWidget):
         krow.addWidget(self.desktop_key, 1)
         ol.addLayout(krow)
         ol.addWidget(self.rumble)
+        self.minimize_to_tray = QCheckBox(tr("Minimizar a la bandeja del sistema al cerrar la ventana"))
+        self.minimize_to_tray.setChecked(cfg.minimize_to_tray)
+        ol.addWidget(self.minimize_to_tray)
         form = QFormLayout()
         self.abxy = QComboBox()
         self.abxy.addItems([tr("Posiciones de un mando Xbox (recomendado)"), tr("Letras impresas del GamePad")])
@@ -431,8 +469,107 @@ class HomeTab(QWidget):
         self.stick_deadzone.valueChanged.connect(self._push_live_inputs)
         self.rumble_strength.valueChanged.connect(self._push_live_inputs)
         self.abxy.currentIndexChanged.connect(self._push_live_inputs)
+        self._refresh_profiles()
         self._update_enabled()
         QTimer.singleShot(0, self._refresh_all_devices)
+
+    def _refresh_profiles(self, select=None):
+        self.profile_box.clear()
+        self.profile_box.addItem(tr("(Configuración actual)"), ("", ""))
+        for key, (label, _) in wupcore.BUILTIN_PRESETS.items():
+            self.profile_box.addItem(tr("Preset: {name}").format(name=tr(label)), ("preset", key))
+        for name in wupcore.list_profiles():
+            self.profile_box.addItem(name, ("user", name))
+        if select:
+            idx = self.profile_box.findData(select)
+            if isinstance(idx, int) and idx >= 0:
+                self.profile_box.setCurrentIndex(idx)
+        self._update_profile_buttons()
+
+    def _update_profile_buttons(self, *_):
+        data = self.profile_box.currentData()
+        kind = data[0] if isinstance(data, tuple) and len(data) == 2 else ""
+        self.profile_load.setEnabled(kind in ("preset", "user"))
+        self.profile_del.setEnabled(kind == "user")
+
+    def _load_selected_profile(self):
+        data = self.profile_box.currentData()
+        if not isinstance(data, tuple) or len(data) != 2 or not data[0]:
+            return
+        self.win.apply_profile(data[1])
+
+    def _save_profile_as(self):
+        name, ok = QInputDialog.getText(self, tr("Guardar perfil"), tr("Nombre del perfil:"))
+        if not ok or not isinstance(name, str) or not name.strip():
+            return
+        self.collect()
+        try:
+            saved = wupcore.save_profile(name, self.win.cfg)
+        except ValueError:
+            return
+        self._refresh_profiles(select=("user", saved))
+        self.win.rebuild_tray_profiles()
+        self.append_log(tr("Perfil «{name}» guardado.").format(name=saved))
+
+    def _delete_selected_profile(self):
+        data = self.profile_box.currentData()
+        if not isinstance(data, tuple) or len(data) != 2 or data[0] != "user":
+            return
+        name = data[1]
+        if wupcore.delete_profile(name):
+            self._refresh_profiles()
+            self.win.rebuild_tray_profiles()
+            self.append_log(tr("Perfil «{name}» borrado.").format(name=name))
+
+    def load_from_cfg(self):
+        cfg = self.win.cfg
+        self._syncing_live = True
+        try:
+            for key, rb in self.modes.items():
+                rb.setChecked(cfg.mode == key)
+            self.remember_source.setChecked(cfg.remember_source)
+            self.hw_scale.setChecked(cfg.hw_scale)
+            self.video_kbps.setValue(max(2000, min(15000, int(cfg.video_kbps))))
+            self.video_crf.setValue(max(12, min(30, int(cfg.video_crf))))
+            self.image.setText(cfg.image)
+            self.screen_off.setChecked(cfg.screen_off)
+            self.audio.setChecked(cfg.audio)
+            self.audio_sink.setChecked(cfg.audio_sink)
+            self.audio_sink_default.setChecked(cfg.audio_sink_default)
+            self.use_input.setChecked(cfg.input)
+            self.use_touch.setChecked(cfg.touch)
+            self.reconnect.setChecked(cfg.reconnect)
+            self.desktop.setChecked(cfg.desktop_controls)
+            self.desktop_key.setCurrentIndex(1 if cfg.desktop_key == "home" else 0)
+            self.rumble.setChecked(cfg.rumble_test)
+            self.minimize_to_tray.setChecked(cfg.minimize_to_tray)
+            self.abxy.setCurrentIndex(1 if cfg.abxy_letters else 0)
+            self.stick_deadzone.setValue(cfg.stick_deadzone * 100.0)
+            self.rumble_strength.setValue(max(0, min(100, int(cfg.rumble_strength))))
+            self.input_hz.setCurrentIndex(
+                self._input_hz_values.index(cfg.input_hz) if cfg.input_hz in self._input_hz_values else 0
+            )
+            if cfg.audio_device:
+                idx = self.audio_device.findData(cfg.audio_device)
+                if isinstance(idx, int) and idx >= 0:
+                    self.audio_device.setCurrentIndex(idx)
+                else:
+                    self.audio_device.addItem(cfg.audio_device, cfg.audio_device)
+                    self.audio_device.setCurrentIndex(self.audio_device.count() - 1)
+            else:
+                self.audio_device.setCurrentIndex(0)
+            if cfg.touch_output:
+                idx = self.touch_output.findData(cfg.touch_output)
+                if isinstance(idx, int) and idx >= 0:
+                    self.touch_output.setCurrentIndex(idx)
+                else:
+                    self.touch_output.addItem(cfg.touch_output, cfg.touch_output)
+                    self.touch_output.setCurrentIndex(self.touch_output.count() - 1)
+            else:
+                self.touch_output.setCurrentIndex(0)
+        finally:
+            self._syncing_live = False
+        self._update_enabled()
 
     def _on_brightness_changed(self, value):
         if self._syncing_live or not self.win.pad_connected:
@@ -440,7 +577,7 @@ class HomeTab(QWidget):
         wupcore.send_ctrl(f"backlight {int(value)}")
 
     def _push_live_inputs(self, *_):
-        if not self.win.pad_connected:
+        if self._syncing_live or not self.win.pad_connected:
             return
         dz = self.stick_deadzone.value() / 100.0
         strength = int(self.rumble_strength.value())
@@ -576,6 +713,8 @@ class HomeTab(QWidget):
         self.touch_refresh.setEnabled(touch_out_on)
         self.remember_source.setEnabled(not (gp or win_mode))
         self.hw_scale.setEnabled(not gp)
+        self.video_kbps.setEnabled(not gp)
+        self.video_crf.setEnabled(not gp)
 
     def _pick_image(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -589,6 +728,8 @@ class HomeTab(QWidget):
         cfg.mode = next(k for k, rb in self.modes.items() if rb.isChecked())
         cfg.remember_source = self.remember_source.isChecked()
         cfg.hw_scale = self.hw_scale.isChecked()
+        cfg.video_kbps = int(self.video_kbps.value())
+        cfg.video_crf = int(self.video_crf.value())
         cfg.input_hz = self._input_hz_values[self.input_hz.currentIndex()]
         cfg.image = self.image.text().strip()
         cfg.input = self.use_input.isChecked()
@@ -598,6 +739,7 @@ class HomeTab(QWidget):
         cfg.desktop_key = "home" if self.desktop_key.currentIndex() == 1 else "tv"
         cfg.touch = self.use_touch.isChecked()
         cfg.rumble_test = self.rumble.isChecked()
+        cfg.minimize_to_tray = self.minimize_to_tray.isChecked()
         cfg.audio = self.audio.isChecked()
         cfg.audio_sink = self.audio_sink.isChecked()
         cfg.audio_sink_default = self.audio_sink_default.isChecked()
@@ -1012,6 +1154,10 @@ class MainWindow(QMainWindow):
         self._last_sample = None
         self.pad_connected = False
         self._low_batt_warned = False
+        self._quitting = False
+        self.tray = None
+        self._tray_status = tr("Detenido")
+        self._tray_batt = ""
 
         self.home = HomeTab(self)
         self.pad_view = PadView()
@@ -1034,6 +1180,119 @@ class MainWindow(QMainWindow):
         self.backend.telemetry_batch.connect(self._on_samples)
         self.backend.status.connect(self._on_status)
         self.backend.state_changed.connect(self._on_state)
+        self._setup_tray()
+
+    def _make_tray_icon(self):
+        icon = QIcon.fromTheme("input-gaming")
+        if icon.isNull() is True:
+            pm = QPixmap(32, 32)
+            pm.fill(QColor(34, 118, 210))
+            icon = QIcon(pm)
+        return icon
+
+    def _setup_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(self._make_tray_icon(), self)
+        self.tray_menu = QMenu(self)
+        self.act_show = QAction(tr("Mostrar / Ocultar ventana"), self)
+        self.act_show.triggered.connect(self._toggle_visible)
+        self.tray_menu.addAction(self.act_show)
+        self.tray_menu.addSeparator()
+
+        self.act_start = QAction(tr("Iniciar"), self)
+        self.act_start.triggered.connect(self.start_clicked)
+        self.act_stop = QAction(tr("Detener"), self)
+        self.act_stop.triggered.connect(self.backend.stop)
+        self.act_stop.setEnabled(False)
+        self.tray_menu.addAction(self.act_start)
+        self.tray_menu.addAction(self.act_stop)
+
+        self.tray_profiles_menu = self.tray_menu.addMenu(tr("Perfiles"))
+        self.rebuild_tray_profiles()
+        self.tray_menu.addSeparator()
+
+        self.act_screen = QAction(tr("Apagar pantalla"), self)
+        self.act_screen.setEnabled(False)
+        self.act_screen.triggered.connect(lambda: wupcore.send_ctrl("screen toggle"))
+        self.tray_menu.addAction(self.act_screen)
+
+        self.tray_bright_menu = self.tray_menu.addMenu(tr("Brillo"))
+        self.tray_bright_menu.setEnabled(False)
+        for lvl in range(1, 7):
+            act = QAction(str(lvl), self)
+            act.triggered.connect(lambda _checked=False, l=lvl: wupcore.send_ctrl(f"backlight {l}"))
+            self.tray_bright_menu.addAction(act)
+        self.tray_menu.addSeparator()
+
+        self.act_quit = QAction(tr("Salir"), self)
+        self.act_quit.triggered.connect(self._quit_from_tray)
+        self.tray_menu.addAction(self.act_quit)
+
+        self.tray.setContextMenu(self.tray_menu)
+        self.tray.activated.connect(self._on_tray_activated)
+        self._update_tray()
+        self.tray.show()
+
+    def rebuild_tray_profiles(self):
+        if self.tray is None:
+            return
+        self.tray_profiles_menu.clear()
+        for key, (label, _) in wupcore.BUILTIN_PRESETS.items():
+            act = QAction(tr("Preset: {name}").format(name=tr(label)), self)
+            act.triggered.connect(lambda _checked=False, k=key: self.apply_profile(k))
+            self.tray_profiles_menu.addAction(act)
+        user_profs = wupcore.list_profiles()
+        if user_profs:
+            self.tray_profiles_menu.addSeparator()
+            for name in user_profs:
+                act = QAction(name, self)
+                act.triggered.connect(lambda _checked=False, n=name: self.apply_profile(n))
+                self.tray_profiles_menu.addAction(act)
+
+    def apply_profile(self, name):
+        self.home.collect()
+        try:
+            self.cfg = wupcore.load_profile(name, base_cfg=self.cfg)
+        except KeyError:
+            return
+        self.cfg.save()
+        self.home.load_from_cfg()
+        self.gyro.load_from_cfg()
+        self.home.append_log(tr("Perfil «{name}» cargado.").format(name=name))
+        if self.pad_connected:
+            wupcore.send_live_config(self.cfg)
+
+    def _toggle_visible(self):
+        if self.isVisible() and not self.isMinimized():
+            self.hide()
+            self._sync_telemetry()
+        else:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+            self._sync_telemetry()
+
+    def _on_tray_activated(self, reason):
+        if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
+            self._toggle_visible()
+
+    def _quit_from_tray(self):
+        self._quitting = True
+        self.close()
+
+    def _update_tray(self):
+        if self.tray is None:
+            return
+        tip = f"WUP Desktop — {self._tray_status}"
+        if self._tray_batt:
+            tip += f" · {self._tray_batt}"
+        self.tray.setToolTip(tip)
+        self.act_start.setEnabled(not self.backend.running)
+        self.act_stop.setEnabled(self.backend.running)
+        self.act_screen.setEnabled(self.pad_connected)
+        self.tray_bright_menu.setEnabled(self.pad_connected)
+        self.act_screen.setText(tr("Encender pantalla") if self.home._screen_is_off else tr("Apagar pantalla"))
 
     def _language_changed(self):
         code = self.lang_box.currentData()
@@ -1108,6 +1367,8 @@ class MainWindow(QMainWindow):
         if batt is not None:
             self.home.update_battery(batt)
             pct = batt["battery"]
+            self._tray_batt = tr("Batería: {pct} %").format(pct=pct) if pct >= 0 else ""
+            self._update_tray()
             if 0 <= pct <= 15 and not batt["charging"]:
                 if not self._low_batt_warned:
                     self._low_batt_warned = True
@@ -1116,6 +1377,13 @@ class MainWindow(QMainWindow):
                 self._low_batt_warned = False
             return
         tag = words[0] if words else ""
+        if tag == "mouse" and len(words) >= 2:
+            on = words[1] == "1"
+            self.home.append_log(
+                tr("Modo ratón activado (stick izq.: cursor, der.: rueda, A/ZR: izq., B/ZL: der).")
+                if on else tr("Modo ratón desactivado.")
+            )
+            return
         text = {
             "connected": tr("Conectado al GamePad"),
             "calibrated": tr("Conectado · giroscopio calibrado"),
@@ -1125,6 +1393,7 @@ class MainWindow(QMainWindow):
             "closed": tr("Desconectado"),
         }.get(tag, " ".join(words))
         self.home.status.setText(text)
+        self._tray_status = text
         if tag in ("connected", "calibrated"):
             self.pad_connected = True
             self.home.set_pad_connected(True)
@@ -1132,19 +1401,23 @@ class MainWindow(QMainWindow):
         elif tag in ("lost", "searching", "nopad", "closed"):
             self.pad_connected = False
             self._low_batt_warned = False
+            self._tray_batt = ""
             self.home.set_pad_connected(False)
             self._last_sample = None
             self.pad_view.sample = None
             if self.tabs.currentWidget() is self.pad_view:
                 self.pad_view.update()
+        self._update_tray()
 
     def _on_state(self, running):
         self.home.set_running(running)
         if running:
-            self.home.status.setText(tr("Buscando el GamePad…"))
+            self._tray_status = tr("Buscando el GamePad…")
+            self.home.status.setText(self._tray_status)
         else:
             self.pad_connected = False
             self._low_batt_warned = False
+            self._tray_batt = ""
             self.home.set_pad_connected(False)
             self._last_sample = None
             self.pad_view.sample = None
@@ -1156,11 +1429,20 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(600, lambda: self.backend.start(
                     wupcore.build_args(self.cfg, telemetry=self._want_telemetry(), force_gamepad=forced), forced))
             else:
-                self.home.status.setText(tr("Detenido"))
+                self._tray_status = tr("Detenido")
+                self.home.status.setText(self._tray_status)
+        self._update_tray()
 
     def closeEvent(self, event):
         self.home.collect()
         self.cfg.save()
+        if self.cfg.minimize_to_tray and not self._quitting and self.tray is not None:
+            event.ignore()
+            self.hide()
+            self._sync_telemetry()
+            return
+        if self.tray is not None:
+            self.tray.hide()
         if self.backend.running:
             self.backend.stop()
             self.backend.proc.waitForFinished(5000)

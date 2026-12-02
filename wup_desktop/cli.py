@@ -151,7 +151,7 @@ def list_outputs():
 F_SETPIPE_SZ = 1031
 
 
-def grow_pipe(fd, target=1048576):
+def grow_pipe(fd, target=2097152):
     """Aumenta el buffer del pipe (hasta pipe-max-size) para reducir syscalls por frame."""
     try:
         with open("/proc/sys/fs/pipe-max-size") as f:
@@ -227,7 +227,7 @@ def video_pipeline_description(pw_fd, node_id, child_fd, use_hw=False):
     else:
         scale_conv = "videoscale add-borders=true n-threads=0 ! videoconvert n-threads=0 dither=none"
     return (
-        f"pipewiresrc fd={pw_fd} path={node_id} do-timestamp=true keepalive-time=1000 ! "
+        f"pipewiresrc name=pwsrc fd={pw_fd} path={node_id} do-timestamp=true keepalive-time=1000 ! "
         f"queue max-size-buffers=2 leaky=downstream ! {rate}{scale_conv} ! "
         "video/x-raw,format={BGRA,BGRx},width=854,height=480,pixel-aspect-ratio=1/1 ! "
         "queue max-size-buffers=1 leaky=downstream ! "
@@ -461,6 +461,10 @@ def main():
                     help="eliminar restos de ejecuciones anteriores (krfb y salida virtual) y salir")
     ap.add_argument("--doctor", action="store_true",
                     help="comprobar dependencias, /dev/uinput, GStreamer, audio y firewall (UDP 50000-50001)")
+    ap.add_argument("--profile", metavar="NOMBRE",
+                    help="cargar un perfil guardado o preset integrado (cemu, steam, second_screen)")
+    ap.add_argument("--list-profiles", action="store_true",
+                    help="mostrar los presets integrados y perfiles guardados y salir")
     ap.add_argument("--debug-audio", action="store_true",
                     help="el backend imprime estadisticas del audio cada 5 s")
     ap.add_argument("--screen-off", action="store_true",
@@ -471,7 +475,7 @@ def main():
     ap.add_argument("--desktop-controls", action="store_true",
                     help="controles de escritorio: la tecla TV del pad (o HOME) hace de modificador: "
                          "sola abre el lanzador; + PLUS/MINUS volumen, X silencio, A play/pausa, "
-                         "izquierda/derecha pista, R3 captura, arriba/abajo brillo del pad")
+                         "izquierda/derecha pista, R3 captura, arriba/abajo brillo, ZL pantalla, L3 modo raton")
     ap.add_argument("--desktop-key", choices=("tv", "home"), default="tv",
                     help="tecla modificadora de --desktop-controls (por defecto tv)")
     ap.add_argument("--no-touch", action="store_true", help="no crear la pantalla tactil virtual")
@@ -501,9 +505,42 @@ def main():
     ap.add_argument("--touch-output", help="nombre de la salida a la que asignar el tactil")
     ap.add_argument("--hw-scale", action="store_true",
                     help="escalar video en GPU con VA-API (vapostproc), con respaldo automatico a CPU")
+    ap.add_argument("--video-kbps", type=int, metavar="KBPS",
+                    help="bitrate maximo H.264 en kbps para libwupstream (2000..15000, por defecto 10000)")
+    ap.add_argument("--video-crf", type=int, metavar="CRF",
+                    help="calidad x264 CRF para libwupstream (12..30, menor = mejor calidad, por defecto 18)")
     ap.add_argument("--input-hz", type=int, metavar="HZ",
                     help="frecuencia de muestreo de entrada y DSU en Hz (30..250, por defecto 180)")
-    args = ap.parse_args()
+    pre_args, remaining = ap.parse_known_args()
+    if pre_args.list_profiles:
+        print("Presets integrados:")
+        for key, (label, _) in wupcore.BUILTIN_PRESETS.items():
+            print(f"  {key:15s} {label}")
+        user_profs = wupcore.list_profiles()
+        if user_profs:
+            print("\nPerfiles guardados:")
+            for name in user_profs:
+                print(f"  {name}")
+        return 0
+    if pre_args.profile:
+        try:
+            prof_cfg = wupcore.load_profile(pre_args.profile)
+        except KeyError:
+            avail = list(wupcore.BUILTIN_PRESETS) + wupcore.list_profiles()
+            sys.exit(f"Perfil desconocido: {pre_args.profile!r}. Disponibles: {', '.join(avail)}")
+        # Elimina --profile del argv original y antepone los argumentos del perfil
+        cleaned = []
+        it = iter(sys.argv[1:])
+        for tok in it:
+            if tok == "--profile":
+                next(it, None)
+            elif tok.startswith("--profile="):
+                continue
+            else:
+                cleaned.append(tok)
+        args = ap.parse_args(wupcore.build_args(prof_cfg, telemetry=False) + cleaned)
+    else:
+        args = ap.parse_args()
     if args.doctor:
         checks = wupdoctor.run_doctor(BIN)
         print(wupdoctor.format_report(checks))
@@ -602,7 +639,12 @@ def main():
         cmd += ["--audio-fd", str(audio_r)]
         if args.debug_audio:
             cmd.append("--debug-audio")
-    child = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+    child_env = os.environ.copy()
+    if args.video_kbps is not None:
+        child_env["WUPSTREAM_KBPS"] = str(max(2000, min(15000, int(args.video_kbps))))
+    if args.video_crf is not None:
+        child_env["WUPSTREAM_CRF"] = str(max(12, min(30, int(args.video_crf))))
+    child = subprocess.Popen(cmd, stdin=subprocess.PIPE, env=child_env,
                              pass_fds=(audio_r,) if audio_r is not None else ())
     grow_pipe(child.stdin.fileno())
     if audio_r is not None:
@@ -616,10 +658,34 @@ def main():
 
     pw_fd_backup = os.dup(pw_fd) if want_hw else None
     loop = GLib.MainLoop()
-    pipe_state = {"pipe": None, "hw_active": False, "hw_announced": False}
+    pipe_state = {"pipe": None, "hw_active": False, "hw_announced": False, "last_rect": None}
+
+    def push_touch_rect(rect):
+        cmd_s = f"touch-rect {rect[0]:.6f} {rect[1]:.6f} {rect[2]:.6f} {rect[3]:.6f}"
+        if not wupcore.send_ctrl(cmd_s):
+            GLib.timeout_add(400, lambda c=cmd_s: (wupcore.send_ctrl(c) and False) or False)
+
+    def on_src_caps(pad, _pspec):
+        caps = pad.get_current_caps()
+        if not caps or caps.get_size() < 1:
+            return
+        st = caps.get_structure(0)
+        ok_w, w = st.get_int("width")
+        ok_h, h = st.get_int("height")
+        if not (ok_w and ok_h and w > 0 and h > 0):
+            return
+        rect = wupcore.compute_touch_rect(w, h)
+        if rect != pipe_state["last_rect"]:
+            pipe_state["last_rect"] = rect
+            GLib.idle_add(lambda r=rect: push_touch_rect(r) or False)
 
     def attach_pipeline(fd_for_pw, use_hw):
         p = Gst.parse_launch(video_pipeline_description(fd_for_pw, node_id, child.stdin.fileno(), use_hw))
+        pwsrc = p.get_by_name("pwsrc")
+        if pwsrc is not None and not args.no_input and not args.no_touch:
+            spad = pwsrc.get_static_pad("src")
+            if spad is not None:
+                spad.connect("notify::caps", on_src_caps)
         bus_p = p.get_bus()
         bus_p.add_signal_watch()
         bus_p.connect("message", on_message)

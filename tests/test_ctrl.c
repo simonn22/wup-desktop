@@ -60,6 +60,10 @@ int main(void)
     check("screen off", ctrl_apply_line(&st, "screen 0") == 1 && st.req_screen == 0);
     check("telemetry 1 y 0", ctrl_apply_line(&st, "telemetry 1") == 1 && st.telemetry == 1
           && ctrl_apply_line(&st, "telemetry 0") == 1 && st.telemetry == 0);
+    check("touch-rect valido", ctrl_apply_line(&st, "touch-rect 0.1 0.0 0.9 1.0") == 1
+          && fabsf(st.touch_rect[0] - 0.1f) < 1e-4f && fabsf(st.touch_rect[2] - 0.9f) < 1e-4f);
+    check("touch-rect invalido rechazado", ctrl_apply_line(&st, "touch-rect 0.9 0.0 0.1 1.0") == 0
+          && ctrl_apply_line(&st, "touch-rect -0.1 0.0 1.0 1.0") == 0);
     check("comando desconocido devuelve 0", ctrl_apply_line(&st, "foo bar") == 0);
 
     /* prueba de socket AF_UNIX datagrama con lote multilinea */
