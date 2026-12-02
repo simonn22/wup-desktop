@@ -2,26 +2,9 @@
 
 🇬🇧 English · 🇪🇸 [Versión en español](README.es.md)
 
-> [!WARNING]
-> **Experimental and untested branch (`universal-linux`):** the added support for GNOME, Hyprland, Sway,
-> wlroots/COSMIC and X11 **has not yet been tested on real machines** outside KDE Plasma / Wayland (unit-tested
-> only). Expect rough edges; if you hit an issue, please include the output of `./bin/wup-desktop --doctor`.
-
 Use a **Wii U GamePad as a second screen and as a PC controller** on Linux (**Wayland** and **X11**: KDE Plasma, GNOME, Hyprland, Sway, wlroots, XFCE, Cinnamon, etc.).
 It is built on `libwupstream` from [wup-homebrew](https://github.com/ravensclawx/wup-homebrew), which handles the GamePad
 protocol (H.264 video, audio and sensor reading).
-
-### Changes applied in this branch (`universal-linux`, experimental)
-
-- **Desktop environment abstraction (`wup_desktop/desktop.py`):** automatic detection of Wayland / X11 and desktop/compositor (KDE Plasma, GNOME/Ubuntu/Pop, Hyprland, Sway, COSMIC, wlroots, XFCE, Cinnamon, MATE, i3).
-- **Universal Wayland ScreenCast portal (`wup_desktop/cli.py`):** checks portal `version` (only sends `persist_mode`/`restore_token` on `>= 4`), negotiates `AvailableCursorModes`, and reports the recommended `xdg-desktop-portal-*` backend on D-Bus errors.
-- **GNOME (Wayland) support:** output enumeration via `org.gnome.Mutter.DisplayConfig` (with `gdctl` fallback), automatic touch mapping via GSettings (`org.gnome.desktop.peripherals.touchscreen`, restored on exit), and virtual monitors via the portal `VIRTUAL` source (with 854×480 caps negotiation in `--virtual-native`).
-- **Sway and Hyprland (Wayland) support:** output enumeration (`swaymsg` / `hyprctl`), automatic touch mapping, and automatic 854×480 headless virtual output creation/teardown (including automatic fallback when the portal does not expose `VIRTUAL`).
-- **Automatic touch mapping on real monitors:** matches portal stream `position`/`size` against compositor outputs.
-- **X11 support:** direct capture via GStreamer `ximagesrc`, monitor selection via `xrandr` (`--output NAME`), window picking via `xdotool`/`xwininfo`, and touch mapping via `xinput`.
-- **Audio fallback on PulseAudio-only systems:** falls back to `pulsesrc` using the default sink `.monitor` via `pactl` when `pipewiresrc` is unavailable.
-- **Diagnostics (`--doctor`), GUI and cleanup (`--cleanup`):** desktop-aware system checks, updated English/Spanish labels, `desktopFileName` for proper Wayland/GNOME window icons, and stale Hyprland headless output cleanup.
-- **Unit tests (`tests/test_desktop_env.py`):** covers environment detection, output/touch parsers, and geometry matching.
 
 - **Screen:** send a monitor, a window or an 854×480 virtual monitor to the GamePad.
 - **Virtual gamepad:** buttons, sticks and rumble as a controller for games and emulators.
@@ -37,6 +20,21 @@ protocol (H.264 video, audio and sensor reading).
 > Unofficial project, not affiliated with Nintendo. "Wii U" and "GamePad" are Nintendo trademarks.
 > This repository contains no Nintendo code, firmware or keys. You need your own Wii U GamePad with
 > [wup-homebrew](https://github.com/ravensclawx/wup-homebrew) installed (its Homebrew Menu includes **Stream**; see its README).
+
+## Desktop environments and testing status
+
+| Environment | Testing status | Capture & virtual monitor | Automatic touch mapping |
+|---|---|---|---|
+| **KDE Plasma (Wayland)** | ✅ Tested on real hardware | Portal + PipeWire; virtual & `--virtual-native` (`krfb`) | KWin D-Bus + `kscreen-doctor` |
+| **GNOME (Wayland)** | 🧪 Experimental (unit-tested only) | Portal + PipeWire; virtual via portal `VIRTUAL` | Mutter DisplayConfig + GSettings |
+| **Hyprland / Sway (Wayland)** | 🧪 Experimental (unit-tested only) | Portal + PipeWire; 854×480 headless virtual output | `hyprctl` / `swaymsg` |
+| **COSMIC / other wlroots (Wayland)** | 🧪 Experimental (unit-tested only) | Portal + PipeWire (depends on portal backend) | Output detection via `cosmic-randr` / `wlr-randr` |
+| **X11** (XFCE, Cinnamon, MATE, i3, KDE/GNOME X11…) | 🧪 Experimental (unit-tested only) | `ximagesrc` + `xrandr` / `xdotool` (no virtual monitor) | `xinput` |
+
+> [!NOTE]
+> Environments marked as **Experimental** have not yet been tested on real machines outside KDE Plasma / Wayland
+> (only covered by unit tests). If you try one and run into an issue, please open an issue attaching the output of
+> `./bin/wup-desktop --doctor`.
 
 ## Requirements
 
@@ -67,6 +65,19 @@ sudo pacman -S gcc make git nasm python-gobject gst-plugins-base gst-plugins-goo
 Run `./bin/wup-desktop --doctor` at any time to check what is available on your desktop.
 
 ## Installation
+
+### Option A — Prebuilt release (Linux x86_64)
+
+Download `wup-desktop-<version>-linux-x86_64.tar.gz` from [GitHub Releases](https://github.com/simonn22/wup-desktop/releases) (no compiler needed, only the runtime packages above):
+
+```sh
+tar -xzf wup-desktop-*-linux-x86_64.tar.gz
+cd wup-desktop-*-linux-x86_64
+sh build.sh --desktop-entry   # optional: installs the "WUP Desktop" application menu entry
+./bin/wup-desktop-gui
+```
+
+### Option B — Build from source
 
 ```sh
 git clone https://github.com/simonn22/wup-desktop
@@ -223,5 +234,6 @@ wup-desktop/
 
 Copyright (C) 2026 simonn22. Licensed under **GPL-3.0-or-later**: see [LICENSE](LICENSE).
 Because the program links `libwupstream` (and with it x264), any modified version you distribute must also be
-published under a compatible GPL license, with its source code. That is why this repository ships no binaries:
-build it with `build.sh`.
+published under a compatible GPL license, with its complete corresponding source code. The Git repository stays
+source-only, and every prebuilt GitHub Release ships alongside its matching `complete-source.tar.gz` archive
+(`wup-desktop`, `libwupstream` and patched `x264`).

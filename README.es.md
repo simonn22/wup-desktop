@@ -2,27 +2,9 @@
 
 🇬🇧 [English version](README.md) · 🇪🇸 Español
 
-> [!WARNING]
-> **Rama experimental y no comprobada (`universal-linux`):** el soporte añadido para GNOME, Hyprland, Sway,
-> wlroots/COSMIC y X11 **todavía no se ha probado en equipos reales** fuera de KDE Plasma / Wayland (solo ha pasado
-> pruebas unitarias). Puede contener errores; si encuentras alguno, compártelo junto a la salida de
-> `./bin/wup-desktop --doctor`.
-
 Usa el **GamePad de una Wii U como segunda pantalla y como mando del PC**, en Linux (**Wayland** y **X11**: KDE Plasma, GNOME, Hyprland, Sway, wlroots, XFCE, Cinnamon, etc.).
 Está construido sobre `libwupstream` de [wup-homebrew](https://github.com/ravensclawx/wup-homebrew), que se encarga del protocolo
 con el GamePad (vídeo H.264, audio y lectura de sensores).
-
-### Cambios aplicados en esta rama (`universal-linux`, experimental)
-
-- **Abstracción de entorno gráfico (`wup_desktop/desktop.py`):** detección automática de Wayland / X11 y del escritorio/compositor (KDE Plasma, GNOME/Ubuntu/Pop, Hyprland, Sway, COSMIC, wlroots, XFCE, Cinnamon, MATE, i3).
-- **Portal ScreenCast Wayland universal (`wup_desktop/cli.py`):** negociación de `version` (solo envía `persist_mode`/`restore_token` si `>= 4`), `AvailableCursorModes` y mensajes claros con el paquete `xdg-desktop-portal-*` recomendado para cada escritorio.
-- **Soporte GNOME (Wayland):** enumeración de salidas por `org.gnome.Mutter.DisplayConfig` (con respaldo `gdctl`), asignación automática del táctil vía GSettings (`org.gnome.desktop.peripherals.touchscreen`, restaurando el valor anterior al salir) y soporte de monitor virtual vía portal `VIRTUAL` (con negociación de 854×480 en `--virtual-native`).
-- **Soporte Sway y Hyprland (Wayland):** enumeración de salidas (`swaymsg` / `hyprctl`), asignación automática del táctil y creación/limpieza automática de monitores virtuales headless 854×480 (también cuando el portal no anuncia `VIRTUAL`).
-- **Emparejamiento automático de táctil en monitores reales:** usa la geometría (`position`/`size`) del stream del portal para detectar qué monitor se eligió.
-- **Soporte X11:** captura directa con GStreamer `ximagesrc`, selección de monitor con `xrandr` (`--output NOMBRE`), selección de ventana con `xdotool`/`xwininfo` y asignación del táctil con `xinput`.
-- **Audio en sistemas sin PipeWire:** respaldo automático a `pulsesrc` usando el `.monitor` de la salida predeterminada vía `pactl`.
-- **Diagnóstico (`--doctor`), GUI y limpieza (`--cleanup`):** comprobaciones adaptadas al escritorio detectado, etiquetas multi-escritorio en español/inglés, `desktopFileName` para el icono en Wayland/GNOME y limpieza de salidas headless huérfanas de Hyprland.
-- **Pruebas unitarias (`tests/test_desktop_env.py`):** cobertura de detección de entornos, parsers de salidas/táctil y emparejamiento de geometría.
 
 - **Pantalla:** manda al GamePad un monitor, una ventana o un monitor virtual de 854×480.
 - **Mando virtual:** botones, sticks y vibración como mando para juegos y emuladores.
@@ -38,6 +20,21 @@ con el GamePad (vídeo H.264, audio y lectura de sensores).
 > Proyecto no oficial. No está afiliado a Nintendo. «Wii U» y «GamePad» son marcas de Nintendo.
 > Este repositorio no contiene código, firmware ni claves de Nintendo. Necesitas tu propio GamePad de Wii U con
 > [wup-homebrew](https://github.com/ravensclawx/wup-homebrew) instalado (su Homebrew Menu incluye **Stream**; mira su README).
+
+## Entornos de escritorio y estado de pruebas
+
+| Entorno | Estado de pruebas | Captura y monitor virtual | Táctil automático |
+|---|---|---|---|
+| **KDE Plasma (Wayland)** | ✅ Probado en equipo real | Portal + PipeWire; virtual y `--virtual-native` (`krfb`) | KWin D-Bus + `kscreen-doctor` |
+| **GNOME (Wayland)** | 🧪 Experimental (solo pruebas unitarias) | Portal + PipeWire; virtual vía portal `VIRTUAL` | Mutter DisplayConfig + GSettings |
+| **Hyprland / Sway (Wayland)** | 🧪 Experimental (solo pruebas unitarias) | Portal + PipeWire; salida virtual headless 854×480 | `hyprctl` / `swaymsg` |
+| **COSMIC / otros wlroots (Wayland)** | 🧪 Experimental (solo pruebas unitarias) | Portal + PipeWire (según el portal instalado) | Detección de salidas con `cosmic-randr` / `wlr-randr` |
+| **X11** (XFCE, Cinnamon, MATE, i3, KDE/GNOME X11…) | 🧪 Experimental (solo pruebas unitarias) | `ximagesrc` + `xrandr` / `xdotool` (sin monitor virtual) | `xinput` |
+
+> [!NOTE]
+> Los entornos marcados como **Experimentales** todavía no se han probado en equipos reales fuera de KDE Plasma / Wayland
+> (solo están cubiertos por pruebas unitarias). Si pruebas alguno y encuentras un fallo, abre un issue adjuntando la
+> salida de `./bin/wup-desktop --doctor`.
 
 ## Requisitos
 
@@ -68,6 +65,19 @@ sudo pacman -S gcc make git nasm python-gobject gst-plugins-base gst-plugins-goo
 Puedes comprobar qué está disponible en tu escritorio en cualquier momento con `./bin/wup-desktop --doctor`.
 
 ## Instalación
+
+### Opción A — Release precompilada (Linux x86_64)
+
+Descarga `wup-desktop-<versión>-linux-x86_64.tar.gz` desde [GitHub Releases](https://github.com/simonn22/wup-desktop/releases) (no hace falta compilador, solo las dependencias de ejecución de arriba):
+
+```sh
+tar -xzf wup-desktop-*-linux-x86_64.tar.gz
+cd wup-desktop-*-linux-x86_64
+sh build.sh --desktop-entry   # opcional: crea la entrada «WUP Desktop» en el menú de aplicaciones
+./bin/wup-desktop-gui
+```
+
+### Opción B — Compilar desde el código fuente
 
 ```sh
 git clone https://github.com/simonn22/wup-desktop wup-desktop
@@ -223,5 +233,6 @@ wup-desktop/
 
 Copyright (C) 2026 simonn22. Licencia **GPL-3.0-or-later**: consulta [LICENSE](LICENSE).
 Como el programa enlaza `libwupstream` (y con ella x264), cualquier versión modificada que distribuyas también
-debe publicarse bajo una licencia GPL compatible, con su código fuente. Por eso este repositorio no incluye
-binarios: se compila con `build.sh`.
+debe publicarse bajo una licencia GPL compatible, con su código fuente completo correspondiente. El repositorio Git
+no incluye binarios, y cada GitHub Release precompilada adjunta su archivo `complete-source.tar.gz` con todo el
+código fuente exacto (`wup-desktop`, `libwupstream` y `x264` parcheado).
