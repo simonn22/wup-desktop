@@ -275,7 +275,7 @@ static long long mono_ms(void)
 }
 
 /* Atiende las peticiones del kernel sin bloquear */
-static void ff_process(void)
+static void ff_process(long long now_ms)
 {
     if (g_pad < 0) return;
     struct input_event ev[32];
@@ -305,7 +305,7 @@ static void ff_process(void)
                 er.retval = rumble_erase(&g_rumble, (int)er.effect_id);
                 ioctl(g_pad, UI_END_FF_ERASE, &er);
             } else if (e->type == EV_FF) {
-                rumble_play(&g_rumble, e->code, e->value, mono_ms());
+                rumble_play(&g_rumble, e->code, e->value, now_ms);
             }
         }
     }
@@ -319,10 +319,15 @@ void inputs_set_rumble_strength(int strength_pct)
     rumble_set_strength(&g_rumble, g_rumble_strength);
 }
 
+int inputs_rumble_at(long long now_ms)
+{
+    ff_process(now_ms);
+    return rumble_step(&g_rumble, now_ms);
+}
+
 int inputs_rumble(void)
 {
-    ff_process();
-    return rumble_step(&g_rumble, mono_ms());
+    return inputs_rumble_at(mono_ms());
 }
 
 /* ------------------------------------------------------------------- DSU */
@@ -654,16 +659,24 @@ void inputs_set_abxy_letters(int abxy_letters)
     g_letters = abxy_letters ? 1 : 0;
 }
 
-void inputs_update(const pad_state_t *s)
+void inputs_update_at(const pad_state_t *s, uint64_t now_us, int send_dsu)
 {
+    static uint64_t last_dsu_poll_us = 0;
     g_dsu_batt = dsu_battery_byte(s->battery, s->charging, s->plugged);
     emit_gamepad(s);
     emit_touch(s);
     if (g_sock >= 0) {
-        uint64_t now_us = mono_us();
-        dsu_poll(now_us);
-        dsu_send_data(s, now_us);
+        if (last_dsu_poll_us == 0 || now_us - last_dsu_poll_us >= 33000ull) {
+            last_dsu_poll_us = now_us;
+            dsu_poll(now_us);
+        }
+        if (send_dsu) dsu_send_data(s, now_us);
     }
+}
+
+void inputs_update(const pad_state_t *s)
+{
+    inputs_update_at(s, mono_us(), 1);
 }
 
 void inputs_close(void)

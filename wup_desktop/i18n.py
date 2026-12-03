@@ -367,4 +367,50 @@ EN = {
         'Mouse mode enabled (left stick: cursor, right: scroll, A/ZR: left click, B/ZL: right click).',
     'Modo ratón desactivado.':
         'Mouse mode disabled.',
+    'Desplegar todo':
+        'Expand all',
+    'Contraer todo':
+        'Collapse all',
+    'Calidad de vídeo':
+        'Video quality',
+    'Conexión y aplicación':
+        'Connection & app',
+    'Registro de actividad':
+        'Activity log',
+    'Sin mensajes':
+        'No messages',
+    'Ventana':
+        'Window',
+    'Monitor virtual':
+        'Virtual monitor',
+    'Nativo 854×480':
+        'Native 854×480',
+    'Solo mando':
+        'Gamepad only',
+    'Pantalla apagada':
+        'Screen off',
+    'Sin vídeo':
+        'No video',
+    'Desactivado':
+        'Disabled',
+    'Salida virtual (predeterminada)':
+        'Virtual output (default)',
+    'Salida virtual':
+        'Virtual output',
+    'Salida predeterminada':
+        'Default output',
+    'Táctil':
+        'Touch',
+    'Atajos':
+        'Shortcuts',
+    'Reconexión automática':
+        'Auto reconnect',
+    'Bandeja':
+        'Tray',
+    'Manual':
+        'Manual',
+    'Cómo calibrar':
+        'How to calibrate',
+    'Guía paso a paso':
+        'Step-by-step guide',
 }

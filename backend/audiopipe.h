@@ -29,8 +29,8 @@
 
 #define AUDIO_RING      16384   /* ~341 ms (potencia de 2) */
 #define AUDIO_MASK      (AUDIO_RING - 1)
-#define AUDIO_PREBUF    1920    /* ~40 ms de colchon inicial (1 frame = 801 + margen de rafaga) */
-#define AUDIO_TARGET    1920    /* ~40 ms de nivel objetivo constante (sin subir a 100 ms) */
+#define AUDIO_PREBUF    1680    /* ~35 ms de colchon inicial (>2 frames de 801 para absorber rafagas) */
+#define AUDIO_TARGET    1680    /* ~35 ms de nivel objetivo constante de baja latencia */
 #define AUDIO_HIGH      4800    /* ~100 ms: tope de emergencia */
 #define AUDIO_DEADBAND  320.0   /* +-6,6 ms sin tocar la velocidad (absorbe rafagas de 10 ms) */
 #define AUDIO_DRIFT_MAX 0.005   /* +-0,5% (5000 ppm) maximo de compensacion */
@@ -159,13 +159,16 @@ static void audio_take(audio_t *a, int16_t *dst, int n)
 
     double err = (double)a->count - (double)AUDIO_TARGET;
     a->err_smooth = a->err_smooth * 0.90 + err * 0.10;
-    if (a->err_int == 0.0 && a->err_smooth > -AUDIO_DEADBAND && a->err_smooth < AUDIO_DEADBAND) {
+    if (a->err_int > -1e-5 && a->err_int < 1e-5 &&
+        a->err_smooth > -AUDIO_DEADBAND && a->err_smooth < AUDIO_DEADBAND) {
+        a->err_int = 0.0;
         a->rate = 1.0;
+        if (a->frac < 0.01 || a->frac > 0.99) a->frac = 0.0;
     } else {
-        a->err_int += a->err_smooth * 0.0000004;
+        a->err_int += a->err_smooth * 0.0000006;
         if (a->err_int > AUDIO_DRIFT_MAX) a->err_int = AUDIO_DRIFT_MAX;
         if (a->err_int < -AUDIO_DRIFT_MAX) a->err_int = -AUDIO_DRIFT_MAX;
-        double adj = a->err_smooth * 0.000008 + a->err_int;
+        double adj = a->err_smooth * 0.000012 + a->err_int;
         if (adj > AUDIO_DRIFT_MAX) adj = AUDIO_DRIFT_MAX;
         if (adj < -AUDIO_DRIFT_MAX) adj = -AUDIO_DRIFT_MAX;
         a->rate = 1.0 + adj;

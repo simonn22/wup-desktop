@@ -252,9 +252,9 @@ def _video_scale_stage(use_hw=False):
     if use_hw:
         scale_conv = "vapostproc add-borders=true"
     elif Gst.ElementFactory.find("videoconvertscale"):
-        scale_conv = "videoconvertscale add-borders=true n-threads=0 dither=none"
+        scale_conv = "videoconvertscale add-borders=true method=bilinear n-threads=0 dither=none"
     else:
-        scale_conv = "videoscale add-borders=true n-threads=0 ! videoconvert n-threads=0 dither=none"
+        scale_conv = "videoscale add-borders=true method=bilinear n-threads=0 ! videoconvert n-threads=0 dither=none"
     return rate, scale_conv
 
 
@@ -268,9 +268,8 @@ def video_pipeline_description(pw_fd, node_id, child_fd, use_hw=False, preferred
     return (
         f"pipewiresrc name=vsrc fd={pw_fd} path={node_id} do-timestamp=true keepalive-time=1000 ! "
         f"{pref}"
-        f"queue max-size-buffers=2 leaky=downstream ! {rate}{scale_conv} ! "
+        f"queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! {rate}{scale_conv} ! "
         "video/x-raw,format={BGRA,BGRx},width=854,height=480,pixel-aspect-ratio=1/1 ! "
-        "queue max-size-buffers=1 leaky=downstream ! "
         f"fdsink fd={child_fd} sync=false"
     )
 
@@ -286,10 +285,9 @@ def x11_video_pipeline_description(child_fd, use_hw=False, rect=None, xid=None):
         if w > 0 and h > 0:
             src += f" startx={x} starty={y} endx={x + w - 1} endy={y + h - 1}"
     return (
-        f"{src} ! "
-        f"queue max-size-buffers=2 leaky=downstream ! {rate}{scale_conv} ! "
+        f"{src} ! video/x-raw,framerate=60000/1001 ! "
+        f"queue max-size-buffers=1 max-size-bytes=0 max-size-time=0 leaky=downstream ! {rate}{scale_conv} ! "
         "video/x-raw,format={BGRA,BGRx},width=854,height=480,pixel-aspect-ratio=1/1 ! "
-        "queue max-size-buffers=1 leaky=downstream ! "
         f"fdsink fd={child_fd} sync=false"
     )
 
@@ -301,14 +299,14 @@ def audio_pipeline_description(device, write_fd):
     salida predeterminada (lo que suena por los altavoces). Con dispositivo: pulsesrc con ese
     nombre (cualquier fuente de 'pactl list short sources', p. ej. 'NOMBRE.monitor')."""
     if device:
-        src = "pulsesrc name=src buffer-time=40000 latency-time=10000"
+        src = "pulsesrc name=src buffer-time=20000 latency-time=5000"
     elif Gst is not None and Gst.ElementFactory.find("pipewiresrc") is None:
-        src = "pulsesrc name=src buffer-time=40000 latency-time=10000"
+        src = "pulsesrc name=src buffer-time=20000 latency-time=5000"
     else:
-        src = 'pipewiresrc do-timestamp=true stream-properties="props,stream.capture.sink=true"'
+        src = 'pipewiresrc do-timestamp=true stream-properties="props,stream.capture.sink=true,node.latency=256/48000"'
     return (f"{src} ! audioconvert ! audioresample ! "
             "audio/x-raw,format=S16LE,rate=48000,channels=2,layout=interleaved ! "
-            "queue max-size-buffers=0 max-size-bytes=0 max-size-time=200000000 leaky=downstream ! "
+            "queue max-size-buffers=0 max-size-bytes=0 max-size-time=60000000 leaky=downstream ! "
             f"fdsink fd={write_fd} sync=false")
 
 

@@ -52,10 +52,12 @@
 #include <math.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -71,7 +73,7 @@
 static uint8_t *ready;
 static int have_frame = 0;
 static int video_quit = 0;
-static volatile int eof = 0;
+static atomic_int eof = 0;
 static volatile sig_atomic_t stop = 0;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t frame_cv = PTHREAD_COND_INITIALIZER;
@@ -228,8 +230,17 @@ typedef struct {
     wupstream *pad;
     uint8_t *out;
     int pix_fmt;
-    volatile int failed;
+    atomic_int failed;
 } video_ctx_t;
+
+static inline int input_same(const wupstream_input_t *a, const wupstream_input_t *b)
+{
+    return a->buttons == b->buttons &&
+           a->lx == b->lx && a->ly == b->ly && a->rx == b->rx && a->ry == b->ry &&
+           a->touched == b->touched && a->tx == b->tx && a->ty == b->ty &&
+           a->accel[0] == b->accel[0] && a->accel[1] == b->accel[1] && a->accel[2] == b->accel[2] &&
+           a->gyro[0] == b->gyro[0] && a->gyro[1] == b->gyro[1] && a->gyro[2] == b->gyro[2];
+}
 
 static void *video_sender(void *arg)
 {
@@ -359,6 +370,8 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
+    /* Prioridad ligeramente mas alta si los limites del sistema lo permiten (reduce tirones bajo carga de juego). */
+    (void)setpriority(PRIO_PROCESS, 0, -5);
 
     uint8_t *out = calloc(1, FRAME_BYTES);
     if (!no_video) {
@@ -447,12 +460,15 @@ int main(int argc, char **argv)
         double session_t0 = now_s(), prev_t = session_t0, acc_deg[3] = { 0, 0, 0 }, acc_raw[3] = { 0, 0, 0 };
         double next_audio_t = session_t0, next_telem_t = session_t0, last_debug_t = session_t0 - 1.0;
         double pulse_until = 0.0, last_batt_t = -100.0;
-        int last_rumble = 0;
+        uint64_t last_ctrl_us = 0, last_dsu_us = 0;
+        int last_rumble = 0, have_prev_in = 0;
         int last_batt = -2, last_chg = -1, last_plug = -1, last_bl = -1, last_off = -1;
         struct timespec next_tick;
         clock_gettime(CLOCK_MONOTONIC, &next_tick);
         pad_state_t last_st;
+        wupstream_input_t prev_in;
         memset(&last_st, 0, sizeof last_st);
+        memset(&prev_in, 0, sizeof prev_in);
 
         pthread_t vth;
         video_ctx_t vctx = { .pad = pad, .out = out, .pix_fmt = pix_fmt, .failed = 0 };
@@ -477,8 +493,18 @@ int main(int argc, char **argv)
         }
 
         while (!eof && !stop && !vctx.failed && wupstream_input(pad, &in) == 0) {
-            double t = now_s(), dt = t - prev_t;
+            struct timespec cur_ts;
+            clock_gettime(CLOCK_MONOTONIC, &cur_ts);
+            if ((cur_ts.tv_sec - next_tick.tv_sec) * 1000000000LL +
+                (cur_ts.tv_nsec - next_tick.tv_nsec) > 100000000LL)
+                next_tick = cur_ts;
+            double t = cur_ts.tv_sec + cur_ts.tv_nsec * 1e-9, dt = t - prev_t;
+            uint64_t now_us = (uint64_t)cur_ts.tv_sec * 1000000ull + (uint64_t)cur_ts.tv_nsec / 1000ull;
+            long long now_ms = (long long)(now_us / 1000ull);
             prev_t = t;
+            int in_changed = !have_prev_in || !input_same(&in, &prev_in);
+            prev_in = in;
+            have_prev_in = 1;
             if (in.backlight > 0 && !dctx.off) dctx.backlight = in.backlight;
             if (pending_off && in.backlight > 0) {
                 wupstream_backlight(pad, 0, 0);
@@ -486,32 +512,35 @@ int main(int argc, char **argv)
                 fprintf(stderr, "Pantalla del GamePad apagada.\n");
             }
 
-            if (ctrl_poll(ctrl_fd, &ctrl) > 0) {
-                if (ctrl.req_abxy) {
-                    if (use_input) inputs_set_abxy_letters(ctrl.abxy_letters);
-                    ctrl.req_abxy = 0;
-                }
-                if (ctrl.req_rumble_strength) {
-                    if (use_input) inputs_set_rumble_strength(ctrl.rumble_strength);
-                    ctrl.req_rumble_strength = 0;
-                }
-                if (ctrl.req_backlight > 0) {
-                    dctx.backlight = ctrl.req_backlight;
-                    dctx.off = 0;
-                    pending_off = 0;
-                    wupstream_backlight(pad, dctx.backlight, 0);
-                    ctrl.req_backlight = 0;
-                }
-                if (ctrl.req_screen >= 0) {
-                    if (ctrl.req_screen == 2) dctx.off = !dctx.off;
-                    else dctx.off = (ctrl.req_screen == 0) ? 1 : 0;
-                    pending_off = 0;
-                    wupstream_backlight(pad, dctx.off ? 0 : dctx.backlight, 0);
-                    ctrl.req_screen = -1;
-                }
-                if (ctrl.req_rumble_pulse) {
-                    pulse_until = t + 0.25;
-                    ctrl.req_rumble_pulse = 0;
+            if (ctrl_fd >= 0 && (last_ctrl_us == 0 || now_us - last_ctrl_us >= 20000ull)) {
+                last_ctrl_us = now_us;
+                if (ctrl_poll(ctrl_fd, &ctrl) > 0) {
+                    if (ctrl.req_abxy) {
+                        if (use_input) inputs_set_abxy_letters(ctrl.abxy_letters);
+                        ctrl.req_abxy = 0;
+                    }
+                    if (ctrl.req_rumble_strength) {
+                        if (use_input) inputs_set_rumble_strength(ctrl.rumble_strength);
+                        ctrl.req_rumble_strength = 0;
+                    }
+                    if (ctrl.req_backlight > 0) {
+                        dctx.backlight = ctrl.req_backlight;
+                        dctx.off = 0;
+                        pending_off = 0;
+                        wupstream_backlight(pad, dctx.backlight, 0);
+                        ctrl.req_backlight = 0;
+                    }
+                    if (ctrl.req_screen >= 0) {
+                        if (ctrl.req_screen == 2) dctx.off = !dctx.off;
+                        else dctx.off = (ctrl.req_screen == 0) ? 1 : 0;
+                        pending_off = 0;
+                        wupstream_backlight(pad, dctx.off ? 0 : dctx.backlight, 0);
+                        ctrl.req_screen = -1;
+                    }
+                    if (ctrl.req_rumble_pulse) {
+                        pulse_until = t + 0.25;
+                        ctrl.req_rumble_pulse = 0;
+                    }
                 }
             }
 
@@ -587,21 +616,23 @@ int main(int argc, char **argv)
                     if (!calibrated || (st.gyro[i] < ctrl.gyro_deadzone && st.gyro[i] > -ctrl.gyro_deadzone)) st.gyro[i] = 0;
                 remap_and_flip(st.gyro, ctrl.axis_map, ctrl.gyro_sign);
                 remap_and_flip(st.accel, ctrl.have_accel_map ? ctrl.accel_map : ctrl.axis_map, ctrl.accel_sign);
+                int send_dsu = in_changed || (now_us - last_dsu_us >= 16000ull);
+                if (send_dsu) last_dsu_us = now_us;
                 if (desk_on && desk.mouse_on) {
                     if (!desk.down) inputs_mouse_update(&st, dt);
                     pad_state_t neutral = st;
                     neutral.btn = 0;
                     neutral.lx = neutral.ly = neutral.rx = neutral.ry = 0.0f;
-                    inputs_update(&neutral);
+                    inputs_update_at(&neutral, now_us, send_dsu);
                     last_st = neutral;
                 } else {
-                    inputs_update(&st);
+                    inputs_update_at(&st, now_us, send_dsu);
                     last_st = st;
                 }
             }
             /* Vibracion: la piden los juegos (mando virtual), la prueba de arranque o un pulso en vivo */
             {
-                int want = use_input ? inputs_rumble() : 0;
+                int want = use_input ? inputs_rumble_at(now_ms) : 0;
                 if (rumble_test) {              /* 3 pulsos de ~0,3 s separados ~0,5 s, desde 0,5 s */
                     double el = t - session_t0;
                     if (el >= 0.5 && el < 0.5 + 3.0 * 0.8 && fmod(el - 0.5, 0.8) < 0.3) want = 1;
@@ -653,11 +684,6 @@ int main(int argc, char **argv)
 
             ts_add_ns(&next_tick, tick_ns);
             clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_tick, NULL);
-            struct timespec cur_ts;
-            clock_gettime(CLOCK_MONOTONIC, &cur_ts);
-            if ((cur_ts.tv_sec - next_tick.tv_sec) * 1000000000LL +
-                (cur_ts.tv_nsec - next_tick.tv_nsec) > 100000000LL)
-                next_tick = cur_ts;
         }
 
         if (have_vth) {
