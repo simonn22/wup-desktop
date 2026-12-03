@@ -11,6 +11,7 @@
  */
 #define _GNU_SOURCE
 #include "inputs.h"
+#include "rumble.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -19,6 +20,7 @@
 #include <limits.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
+#include <math.h>
 #include <netinet/in.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,9 +31,8 @@
 #include <unistd.h>
 
 #define TOUCH_RES 4095
-#define MAX_FF 16
 
-static int g_pad = -1, g_touch = -1, g_sock = -1, g_kbd = -1;
+static int g_pad = -1, g_touch = -1, g_sock = -1, g_kbd = -1, g_mouse = -1;
 static int g_letters = 0;
 
 /* ---------------------------------------------------------------- uinput */
@@ -105,7 +106,7 @@ static int make_gamepad(void)
     ioctl(fd, UI_SET_FFBIT, FF_RUMBLE);
 
     /* VID/PID de un mando Xbox 360: SDL, Steam y Proton lo reconocen sin configurar nada */
-    if (ui_create(fd, "Wii U GamePad (wup-stream)", 0x045e, 0x028e, MAX_FF) < 0) { close(fd); return -1; }
+    if (ui_create(fd, "Wii U GamePad (wup-stream)", 0x045e, 0x028e, RUMBLE_MAX_FF) < 0) { close(fd); return -1; }
     return fd;
 }
 
@@ -255,16 +256,11 @@ static void emit_touch(const pad_state_t *s)
 
 /* -------------------------------------------------------------- vibracion */
 /* Los juegos suben efectos FF_RUMBLE al mando virtual (UI_FF_UPLOAD), los activan con
- * EV_FF (value = repeticiones, 0 = parar) y los borran (UI_FF_ERASE). El motor del
- * GamePad solo tiene encendido/apagado: se enciende mientras haya algun efecto en marcha
- * con fuerza distinta de cero. */
+ * EV_FF (value = repeticiones, 0 = parar) y los borran (UI_FF_ERASE). La modulacion PWM
+ * por software esta en rumble.h. */
 
-typedef struct {
-    int valid, playing;
-    unsigned strong, weak, length_ms, delay_ms;
-    long long starts, ends;
-} ff_state_t;
-static ff_state_t g_ff[MAX_FF];
+static rumble_t g_rumble;
+static int g_rumble_strength = 100;
 
 static uint64_t mono_us(void)
 {
@@ -278,43 +274,8 @@ static long long mono_ms(void)
     return (long long)(mono_us() / 1000ull);
 }
 
-static int ff_upload(int id, unsigned strong, unsigned weak, unsigned length_ms, unsigned delay_ms)
-{
-    if (id < 0 || id >= MAX_FF) return -EINVAL;
-    g_ff[id].valid = 1;
-    g_ff[id].strong = strong; g_ff[id].weak = weak;
-    g_ff[id].length_ms = length_ms; g_ff[id].delay_ms = delay_ms;
-    return 0;
-}
-static int ff_erase(int id)
-{
-    if (id < 0 || id >= MAX_FF) return -EINVAL;
-    memset(&g_ff[id], 0, sizeof g_ff[id]);
-    return 0;
-}
-static void ff_play(int id, int value, long long now)
-{
-    if (id < 0 || id >= MAX_FF) return;
-    ff_state_t *e = &g_ff[id];
-    e->playing = e->valid && value > 0;
-    if (e->playing) {
-        e->starts = now + e->delay_ms;
-        e->ends = e->length_ms == 0 ? LLONG_MAX : e->starts + (long long)e->length_ms * (value < 1 ? 1 : value);
-    }
-}
-static int ff_active(long long now)
-{
-    int on = 0;
-    for (int i = 0; i < MAX_FF; i++) {
-        ff_state_t *e = &g_ff[i];
-        if (e->playing && now >= e->ends) e->playing = 0;
-        if (e->playing && now >= e->starts && (e->strong || e->weak)) on = 1;
-    }
-    return on;
-}
-
 /* Atiende las peticiones del kernel sin bloquear */
-static void ff_process(void)
+static void ff_process(long long now_ms)
 {
     if (g_pad < 0) return;
     struct input_event ev[32];
@@ -329,9 +290,10 @@ static void ff_process(void)
                 up.request_id = (uint32_t)e->value;
                 if (ioctl(g_pad, UI_BEGIN_FF_UPLOAD, &up) < 0) continue;
                 if (up.effect.type == FF_RUMBLE)
-                    up.retval = ff_upload(up.effect.id, up.effect.u.rumble.strong_magnitude,
-                                          up.effect.u.rumble.weak_magnitude,
-                                          up.effect.replay.length, up.effect.replay.delay);
+                    up.retval = rumble_upload(&g_rumble, up.effect.id,
+                                              up.effect.u.rumble.strong_magnitude,
+                                              up.effect.u.rumble.weak_magnitude,
+                                              up.effect.replay.length, up.effect.replay.delay);
                 else
                     up.retval = -EINVAL;
                 ioctl(g_pad, UI_END_FF_UPLOAD, &up);
@@ -340,19 +302,32 @@ static void ff_process(void)
                 memset(&er, 0, sizeof er);
                 er.request_id = (uint32_t)e->value;
                 if (ioctl(g_pad, UI_BEGIN_FF_ERASE, &er) < 0) continue;
-                er.retval = ff_erase((int)er.effect_id);
+                er.retval = rumble_erase(&g_rumble, (int)er.effect_id);
                 ioctl(g_pad, UI_END_FF_ERASE, &er);
             } else if (e->type == EV_FF) {
-                ff_play(e->code, e->value, mono_ms());
+                rumble_play(&g_rumble, e->code, e->value, now_ms);
             }
         }
     }
 }
 
+void inputs_set_rumble_strength(int strength_pct)
+{
+    if (strength_pct < 0) strength_pct = 0;
+    if (strength_pct > 100) strength_pct = 100;
+    g_rumble_strength = strength_pct;
+    rumble_set_strength(&g_rumble, g_rumble_strength);
+}
+
+int inputs_rumble_at(long long now_ms)
+{
+    ff_process(now_ms);
+    return rumble_step(&g_rumble, now_ms);
+}
+
 int inputs_rumble(void)
 {
-    ff_process();
-    return ff_active(mono_ms());
+    return inputs_rumble_at(mono_ms());
 }
 
 /* ------------------------------------------------------------------- DSU */
@@ -367,6 +342,19 @@ int inputs_rumble(void)
 static struct { struct sockaddr_in addr; uint64_t last_us; int used; } clients[MAX_CLIENTS];
 static uint32_t packet_no = 0;
 static uint32_t crc_tab[256];
+static uint8_t g_dsu_batt = 0x05;
+
+static uint8_t dsu_battery_byte(int battery, int charging, int plugged)
+{
+    if (charging) return 0xEE;
+    if (plugged && battery >= 95) return 0xEF;
+    if (battery < 0) return 0x05;    /* desconocido: reporta llena por compatibilidad */
+    if (battery <= 10) return 0x01;
+    if (battery <= 30) return 0x02;
+    if (battery <= 60) return 0x03;
+    if (battery <= 85) return 0x04;
+    return 0x05;
+}
 
 static void crc32_init(void)
 {
@@ -411,7 +399,7 @@ static size_t put_slot_info(uint8_t *p, size_t o, int slot)
     p[o++] = slot == 0 ? 2 : 0;      /* modelo: 2 = giroscopio completo */
     p[o++] = slot == 0 ? 1 : 0;      /* conexion: 1 = USB */
     memcpy(p + o, mac, 6); o += 6;
-    p[o++] = slot == 0 ? 0x05 : 0;   /* bateria: llena */
+    p[o++] = slot == 0 ? g_dsu_batt : 0;   /* bateria real del GamePad */
     return o;
 }
 
@@ -545,10 +533,98 @@ static int make_kbd(void)
     return fd;
 }
 
+static const uint16_t mouse_btns[5] = { BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_SIDE, BTN_EXTRA };
+static int g_mbtn[5];
+static double g_mx_acc, g_my_acc, g_wx_acc, g_wy_acc;
+
+static int make_mouse(void)
+{
+    int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK);
+    if (fd < 0) { perror("abrir /dev/uinput"); return -1; }
+    ioctl(fd, UI_SET_EVBIT, EV_KEY);
+    for (size_t i = 0; i < 5; i++) ioctl(fd, UI_SET_KEYBIT, mouse_btns[i]);
+    ioctl(fd, UI_SET_EVBIT, EV_REL);
+    ioctl(fd, UI_SET_RELBIT, REL_X);
+    ioctl(fd, UI_SET_RELBIT, REL_Y);
+    ioctl(fd, UI_SET_RELBIT, REL_WHEEL);
+    ioctl(fd, UI_SET_RELBIT, REL_HWHEEL);
+    if (ui_create(fd, "WUP GamePad Raton", 0x057e, 0x0344, 0) < 0) { close(fd); return -1; }
+    return fd;
+}
+
+static double mouse_curve(float v)
+{
+    double a = fabs((double)v);
+    double m = 0.35 * a + 0.65 * a * a;
+    return v >= 0.0f ? m : -m;
+}
+
+void inputs_mouse_release(void)
+{
+    g_mx_acc = g_my_acc = g_wx_acc = g_wy_acc = 0.0;
+    if (g_mouse < 0) return;
+    ui_batch_t b = { .n = 0 };
+    for (int i = 0; i < 5; i++) {
+        if (g_mbtn[i]) {
+            ui_push(&b, EV_KEY, mouse_btns[i], 0);
+            g_mbtn[i] = 0;
+        }
+    }
+    if (b.n) {
+        ui_push(&b, EV_SYN, SYN_REPORT, 0);
+        ui_flush(g_mouse, &b);
+    }
+}
+
+void inputs_mouse_update(const pad_state_t *s, double dt)
+{
+    if (g_mouse < 0) return;
+    if (dt < 0.001) dt = 0.001;
+    if (dt > 0.05) dt = 0.05;
+
+    ui_batch_t b = { .n = 0 };
+    const double cursor_speed = 950.0;      /* px/s a tope */
+    const double wheel_speed = 14.0;        /* pasos/s a tope */
+
+    g_mx_acc += mouse_curve(s->lx) * cursor_speed * dt;
+    g_my_acc += -mouse_curve(s->ly) * cursor_speed * dt;
+    int dx = (int)g_mx_acc; g_mx_acc -= dx;
+    int dy = (int)g_my_acc; g_my_acc -= dy;
+    if (dx) ui_push(&b, EV_REL, REL_X, dx);
+    if (dy) ui_push(&b, EV_REL, REL_Y, dy);
+
+    g_wy_acc += mouse_curve(s->ry) * wheel_speed * dt;
+    g_wx_acc += mouse_curve(s->rx) * wheel_speed * dt;
+    int wy = (int)g_wy_acc; g_wy_acc -= wy;
+    int wx = (int)g_wx_acc; g_wx_acc -= wx;
+    if (wy) ui_push(&b, EV_REL, REL_WHEEL, wy);
+    if (wx) ui_push(&b, EV_REL, REL_HWHEEL, wx);
+
+    int want[5] = {
+        (s->btn & (PB_A | PB_ZR)) != 0,
+        (s->btn & (PB_B | PB_ZL)) != 0,
+        (s->btn & PB_X) != 0,
+        (s->btn & PB_L) != 0,
+        (s->btn & PB_R) != 0,
+    };
+    for (int i = 0; i < 5; i++) {
+        if (want[i] != g_mbtn[i]) {
+            ui_push(&b, EV_KEY, mouse_btns[i], want[i]);
+            g_mbtn[i] = want[i];
+        }
+    }
+    if (b.n) {
+        ui_push(&b, EV_SYN, SYN_REPORT, 0);
+        ui_flush(g_mouse, &b);
+    }
+}
+
 int inputs_enable_desktop(void)
 {
     if (g_kbd < 0) g_kbd = make_kbd();
+    if (g_mouse < 0) g_mouse = make_mouse();
     if (g_kbd >= 0) fprintf(stderr, "Teclado virtual de escritorio creado.\n");
+    if (g_mouse >= 0) fprintf(stderr, "Raton virtual de escritorio creado.\n");
     return g_kbd >= 0 ? 0 : -1;
 }
 
@@ -566,6 +642,7 @@ void inputs_key_tap(int code)
 int inputs_init(int abxy_letters, const char *touch_info, int enable_touch)
 {
     g_letters = abxy_letters;
+    rumble_init(&g_rumble, g_rumble_strength);
     g_pad = make_gamepad();
     g_touch = enable_touch ? make_touch(touch_info) : -1;
     g_sock = make_dsu();
@@ -577,23 +654,38 @@ int inputs_init(int abxy_letters, const char *touch_info, int enable_touch)
     return 0;
 }
 
-void inputs_update(const pad_state_t *s)
+void inputs_set_abxy_letters(int abxy_letters)
 {
+    g_letters = abxy_letters ? 1 : 0;
+}
+
+void inputs_update_at(const pad_state_t *s, uint64_t now_us, int send_dsu)
+{
+    static uint64_t last_dsu_poll_us = 0;
+    g_dsu_batt = dsu_battery_byte(s->battery, s->charging, s->plugged);
     emit_gamepad(s);
     emit_touch(s);
     if (g_sock >= 0) {
-        uint64_t now_us = mono_us();
-        dsu_poll(now_us);
-        dsu_send_data(s, now_us);
+        if (last_dsu_poll_us == 0 || now_us - last_dsu_poll_us >= 33000ull) {
+            last_dsu_poll_us = now_us;
+            dsu_poll(now_us);
+        }
+        if (send_dsu) dsu_send_data(s, now_us);
     }
+}
+
+void inputs_update(const pad_state_t *s)
+{
+    inputs_update_at(s, mono_us(), 1);
 }
 
 void inputs_close(void)
 {
-    memset(g_ff, 0, sizeof g_ff);
+    rumble_init(&g_rumble, g_rumble_strength);
     if (g_pad >= 0)   { ioctl(g_pad, UI_DEV_DESTROY);   close(g_pad); }
     if (g_touch >= 0) { ioctl(g_touch, UI_DEV_DESTROY); close(g_touch); }
     if (g_kbd >= 0)   { ioctl(g_kbd, UI_DEV_DESTROY);   close(g_kbd); }
+    if (g_mouse >= 0) { inputs_mouse_release(); ioctl(g_mouse, UI_DEV_DESTROY); close(g_mouse); }
     if (g_sock >= 0)  close(g_sock);
-    g_pad = g_touch = g_sock = g_kbd = -1;
+    g_pad = g_touch = g_sock = g_kbd = g_mouse = -1;
 }

@@ -4,3 +4,4 @@
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+__version__ = "0.2.0"

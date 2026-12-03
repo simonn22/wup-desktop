@@ -20,8 +20,8 @@ los ajustes que lo corrigen. No necesita abrir CEMU.
      con --fix-gyro tambien propone --axis-map y --gyro-flip.
 
 Uso:  1) lanza wup-desktop con "Mando virtual" activo y espera a "GamePad conectado"
-      2) ./wup-motion-check.py            (--apply para guardar el resultado en la configuracion)
-      ./wup-motion-check.py --selftest    prueba el algoritmo sin GamePad
+      2) ./bin/wup-motion-check            (--apply para guardar el resultado en la configuracion)
+      ./bin/wup-motion-check --selftest    prueba el algoritmo sin GamePad
 
 GPL-3.0-or-later
 """
@@ -185,6 +185,12 @@ class Dsu:
         self.s.sendto(pkt, self.addr)
         self.last_sub = time.time()
 
+    def close(self):
+        try:
+            self.s.close()
+        except OSError:
+            pass
+
     def read(self):
         if time.time() - self.last_sub > 1.0:
             self.subscribe()
@@ -198,21 +204,26 @@ class Dsu:
                 struct.unpack_from("<3f", d, 76), struct.unpack_from("<3f", d, 88))
 
 
-def wait_first(dsu, timeout=15.0):
+def wait_first(dsu, timeout=15.0, cancel_check=None):
     t_end = time.time() + timeout
     while time.time() < t_end:
+        if cancel_check and cancel_check():
+            return None
         s = dsu.read()
         if s:
             return s
     return None
 
 
-def capture_pose(dsu, prev, timeout=90.0):
+def capture_pose(dsu, prev, timeout=90.0, cancel_check=None, on_progress=None):
     """Espera a que el GamePad cambie de postura (si hay una anterior) y quede quieto ~1,2 s."""
     win = deque()
     t_end = time.time() + timeout
     moved = prev is None
+    last_prog = -1.0
     while time.time() < t_end:
+        if cancel_check and cancel_check():
+            return None
         s = dsu.read()
         if not s:
             continue
@@ -225,26 +236,48 @@ def capture_pose(dsu, prev, timeout=90.0):
         win.append((ts, a, g))
         while win and ts - win[0][0] > 1_200_000:
             win.popleft()
-        if len(win) > 20 and win[-1][0] - win[0][0] > 1_100_000:
+        span = (win[-1][0] - win[0][0]) if len(win) > 1 else 0
+        if len(win) > 5:
             sd = std([w[1] for w in win])
             gm = norm(mean([w[2] for w in win]))
-            if max(sd) < 0.04 and gm < 12:
+            still = max(sd) < 0.04 and gm < 12
+            if on_progress:
+                prog = min(1.0, span / 1_100_000.0) if still else 0.0
+                if abs(prog - last_prog) >= 0.05:
+                    last_prog = prog
+                    on_progress(prog)
+            if still and len(win) > 20 and span > 1_100_000:
+                if on_progress:
+                    on_progress(1.0)
                 return mean([w[1] for w in win])
     return None
 
 
-def capture_motion(dsu, seconds):
+def capture_motion(dsu, seconds, cancel_check=None, on_progress=None, quiet=False):
     out = []
-    t_end = time.time() + seconds
+    t0 = time.time()
+    t_end = t0 + seconds
     last_print = 0
+    last_prog = -1.0
     while time.time() < t_end:
+        if cancel_check and cancel_check():
+            return None
         s = dsu.read()
         if s:
             out.append(s)
-        left = int(t_end - time.time())
-        if left != last_print and left % 3 == 0:
-            last_print = left
-            print(f"   ... {left + 1} s", flush=True)
+        now = time.time()
+        if on_progress:
+            prog = min(1.0, max(0.0, (now - t0) / max(seconds, 0.1)))
+            if prog - last_prog >= 0.02:
+                last_prog = prog
+                on_progress(prog)
+        if not quiet:
+            left = int(t_end - now)
+            if left != last_print and left % 3 == 0:
+                last_print = left
+                print(f"   ... {left + 1} s", flush=True)
+    if on_progress:
+        on_progress(1.0)
     return out
 
 

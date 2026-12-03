@@ -7,12 +7,13 @@
 #include <string.h>
 #include "desktop.h"
 
-static int keys[64], nk, bls[64], nb;
+static int keys[64], nk, bls[64], nb, mice[64], nm;
 static void on_key(void *c, int k) { (void)c; keys[nk++] = k; }
 static void on_bl(void *c, int d) { (void)c; bls[nb++] = d; }
+static void on_mouse(void *c, int on) { (void)c; mice[nm++] = on; }
 static int fails;
 static void check(const char *n, int ok) { printf("%s %s\n", ok ? "OK   " : "FALLA", n); fails += !ok; }
-static void reset(desk_t *d, uint32_t mod) { nk = nb = 0; desk_init(d, mod, on_key, on_bl, NULL); }
+static void reset(desk_t *d, uint32_t mod) { nk = nb = nm = 0; desk_init(d, mod, on_key, on_bl, NULL); desk_set_mouse_cb(d, on_mouse); }
 #define TV WUPSTREAM_TV
 
 int main(void)
@@ -68,6 +69,12 @@ int main(void)
     reset(&d, TV);
     desk_update(&d, TV, 0.0); desk_update(&d, TV | WUPSTREAM_ZL, 0.1); desk_update(&d, TV, 0.15);
     check("modificador + ZL -> alternar pantalla (delta 0)", nb == 1 && bls[0] == 0 && nk == 0);
+
+    reset(&d, TV);
+    desk_update(&d, TV, 0.0); desk_update(&d, TV | WUPSTREAM_L3, 0.1); desk_update(&d, TV, 0.15); desk_update(&d, 0, 0.2);
+    check("modificador + L3 -> activa modo raton sin abrir lanzador", nm == 1 && mice[0] == 1 && d.mouse_on == 1 && nk == 0);
+    desk_update(&d, TV, 0.3); desk_update(&d, TV | WUPSTREAM_L3, 0.4); desk_update(&d, TV, 0.45); desk_update(&d, 0, 0.5);
+    check("segundo modificador + L3 -> desactiva modo raton", nm == 2 && mice[1] == 0 && d.mouse_on == 0 && nk == 0);
 
     /* un boton ya pulsado antes del modificador no cuenta como acorde */
     reset(&d, TV);

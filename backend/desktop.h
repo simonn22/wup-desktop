@@ -16,6 +16,7 @@
  *   modificador + R3                     captura de pantalla (Impr Pant)
  *   modificador + ARRIBA / ABAJO         brillo de la pantalla del GamePad (si esta apagada, la enciende)
  *   modificador + ZL                     apagar / encender la pantalla del GamePad
+ *   modificador + L3                     activar / desactivar modo raton (stick izq: cursor, der: rueda, A/ZR: izq, B/ZL: der)
  *
  * La logica no sabe nada de uinput ni de la libreria: las acciones salen por dos funciones que se
  * le dan al crearla, asi se puede probar sola (tests/test_desktop.c).
@@ -34,26 +35,28 @@ typedef struct {
     uint32_t mod;               /* WUPSTREAM_TV o WUPSTREAM_HOME */
     void (*key)(void *ctx, int linux_key);
     void (*backlight)(void *ctx, int delta);   /* delta +1/-1: brillo; 0: apagar/encender */
+    void (*mouse)(void *ctx, int enabled);     /* 1 = modo raton activo, 0 = desactivado */
     void *ctx;
-    int down, used;
+    int down, used, mouse_on;
     double t_down;
     uint32_t prev, swallow, rep;
     double rep_at;
 } desk_t;
 
-typedef struct { uint32_t btn; int key; int backlight; int repeat; int toggle; } desk_chord_t;
+typedef struct { uint32_t btn; int key; int backlight; int repeat; int toggle; int mouse_toggle; } desk_chord_t;
 
 static const desk_chord_t desk_chords[] = {
-    { WUPSTREAM_PLUS,  KEY_VOLUMEUP,       0,  1, 0 },
-    { WUPSTREAM_MINUS, KEY_VOLUMEDOWN,     0,  1, 0 },
-    { WUPSTREAM_X,     KEY_MUTE,           0,  0, 0 },
-    { WUPSTREAM_A,     KEY_PLAYPAUSE,      0,  0, 0 },
-    { WUPSTREAM_LEFT,  KEY_PREVIOUSSONG,   0,  0, 0 },
-    { WUPSTREAM_RIGHT, KEY_NEXTSONG,       0,  0, 0 },
-    { WUPSTREAM_R3,    KEY_SYSRQ,          0,  0, 0 },
-    { WUPSTREAM_UP,    0,                  +1, 0, 0 },
-    { WUPSTREAM_DOWN,  0,                  -1, 0, 0 },
-    { WUPSTREAM_ZL,    0,                  0,  0, 1 },
+    { WUPSTREAM_PLUS,  KEY_VOLUMEUP,       0,  1, 0, 0 },
+    { WUPSTREAM_MINUS, KEY_VOLUMEDOWN,     0,  1, 0, 0 },
+    { WUPSTREAM_X,     KEY_MUTE,           0,  0, 0, 0 },
+    { WUPSTREAM_A,     KEY_PLAYPAUSE,      0,  0, 0, 0 },
+    { WUPSTREAM_LEFT,  KEY_PREVIOUSSONG,   0,  0, 0, 0 },
+    { WUPSTREAM_RIGHT, KEY_NEXTSONG,       0,  0, 0, 0 },
+    { WUPSTREAM_R3,    KEY_SYSRQ,          0,  0, 0, 0 },
+    { WUPSTREAM_UP,    0,                  +1, 0, 0, 0 },
+    { WUPSTREAM_DOWN,  0,                  -1, 0, 0, 0 },
+    { WUPSTREAM_ZL,    0,                  0,  0, 1, 0 },
+    { WUPSTREAM_L3,    0,                  0,  0, 0, 1 },
 };
 #define DESK_NCHORDS (sizeof desk_chords / sizeof desk_chords[0])
 
@@ -62,10 +65,19 @@ static void desk_init(desk_t *d, uint32_t mod, void (*key)(void *, int), void (*
     *d = (desk_t){ .mod = mod, .key = key, .backlight = bl, .ctx = ctx };
 }
 
+static inline void desk_set_mouse_cb(desk_t *d, void (*mouse)(void *, int))
+{
+    d->mouse = mouse;
+}
+
 static void desk_fire(desk_t *d, const desk_chord_t *c)
 {
     if (c->key && d->key) d->key(d->ctx, c->key);
     if ((c->backlight || c->toggle) && d->backlight) d->backlight(d->ctx, c->backlight);
+    if (c->mouse_toggle) {
+        d->mouse_on = !d->mouse_on;
+        if (d->mouse) d->mouse(d->ctx, d->mouse_on);
+    }
 }
 
 /* Llamar una vez por vuelta con los botones crudos (WUPSTREAM_*) y la hora en segundos.

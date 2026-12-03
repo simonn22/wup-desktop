@@ -2,8 +2,8 @@
 
 🇬🇧 [English version](README.md) · 🇪🇸 Español
 
-Usa el **GamePad de una Wii U como segunda pantalla y como mando del PC**, en Linux (KDE Plasma / Wayland).
-Está construido sobre [wup-stream](https://github.com/ravensclawx/wup-stream), que se encarga del protocolo
+Usa el **GamePad de una Wii U como segunda pantalla y como mando del PC**, en Linux (**Wayland** y **X11**: KDE Plasma, GNOME, Hyprland, Sway, wlroots, XFCE, Cinnamon, etc.).
+Está construido sobre `libwupstream` de [wup-homebrew](https://github.com/ravensclawx/wup-homebrew), que se encarga del protocolo
 con el GamePad (vídeo H.264, audio y lectura de sensores).
 
 - **Pantalla:** manda al GamePad un monitor, una ventana o un monitor virtual de 854×480.
@@ -15,28 +15,69 @@ con el GamePad (vídeo H.264, audio y lectura de sensores).
 - **Controles de escritorio** con el GamePad: volumen, lanzador, multimedia, captura de pantalla.
 - **Modo «solo mando»**, sin captura de pantalla (y con la luz de la pantalla apagable).
 - **`bin/wup-motion-check`**: herramienta que mide cómo sale el movimiento por DSU y calcula los ajustes de ejes.
+- **Interfaz en español e inglés**, con un selector arriba a la derecha de la ventana.
 
 > Proyecto no oficial. No está afiliado a Nintendo. «Wii U» y «GamePad» son marcas de Nintendo.
-> Este repositorio no contiene código, firmware ni claves de Nintendo. Necesitas tu propia consola con
-> homebrew y la app **WUP Stream** de wup-stream instalada en ella (mira su README).
+> Este repositorio no contiene código, firmware ni claves de Nintendo. Necesitas tu propio GamePad de Wii U con
+> [wup-homebrew](https://github.com/ravensclawx/wup-homebrew) instalado (su Homebrew Menu incluye **Stream**; mira su README).
+
+## Entornos de escritorio y estado de pruebas
+
+| Entorno | Estado de pruebas | Captura y monitor virtual | Táctil automático |
+|---|---|---|---|
+| **KDE Plasma (Wayland)** | ✅ Probado en equipo real | Portal + PipeWire; virtual y `--virtual-native` (`krfb`) | KWin D-Bus + `kscreen-doctor` |
+| **GNOME (Wayland)** | 🧪 Experimental (solo pruebas unitarias) | Portal + PipeWire; virtual vía portal `VIRTUAL` | Mutter DisplayConfig + GSettings |
+| **Hyprland / Sway (Wayland)** | 🧪 Experimental (solo pruebas unitarias) | Portal + PipeWire; salida virtual headless 854×480 | `hyprctl` / `swaymsg` |
+| **COSMIC / otros wlroots (Wayland)** | 🧪 Experimental (solo pruebas unitarias) | Portal + PipeWire (según el portal instalado) | Detección de salidas con `cosmic-randr` / `wlr-randr` |
+| **X11** (XFCE, Cinnamon, MATE, i3, KDE/GNOME X11…) | 🧪 Experimental (solo pruebas unitarias) | `ximagesrc` + `xrandr` / `xdotool` (sin monitor virtual) | `xinput` |
+
+> [!NOTE]
+> Los entornos marcados como **Experimentales** todavía no se han probado en equipos reales fuera de KDE Plasma / Wayland
+> (solo están cubiertos por pruebas unitarias). Si pruebas alguno y encuentras un fallo, abre un issue adjuntando la
+> salida de `./bin/wup-desktop --doctor`.
 
 ## Requisitos
 
-- Una Wii U con homebrew y la app WUP Stream abierta, en la misma red que el PC.
-- Linux con **KDE Plasma sobre Wayland** (desarrollado y probado en Fedora).
+- Un GamePad de Wii U con wup-homebrew y **Stream** abierto (pulsa **-** en el Homebrew Menu), en la misma red que el PC.
+- **Linux con Wayland o X11**:
+  - **Wayland** (KDE Plasma, GNOME, Hyprland, Sway, COSMIC, wlroots): captura por `xdg-desktop-portal` + PipeWire (`pipewire-gstreamer`).
+    - Monitor virtual (`--virtual` / `--virtual-native`): portal de KDE o GNOME, `krfb` en KDE, o salida headless en Sway y Hyprland.
+    - Táctil automático al monitor: KWin D-Bus (KDE), Mutter + GSettings (GNOME), `swaymsg` (Sway) y `hyprctl` (Hyprland).
+  - **X11** (GNOME X11, KDE X11, XFCE, Cinnamon, MATE, i3…): captura directa con `ximagesrc`, selección de monitor con `xrandr`, táctil con `xinput` y ventana con `xdotool`/`xwininfo` (sin monitor virtual).
 - Para compilar: `gcc`, `make`, `git`, `nasm`.
-- Para ejecutar: `python3-gobject`, `gstreamer1-plugins-base`, `gstreamer1-plugins-good`,
-  `pipewire-gstreamer`, `xdg-desktop-portal-kde`, `kscreen` y `krfb` (este último solo para `--virtual-native`).
-- Opcional: `python3-pyside6` para la interfaz gráfica, `pactl` (`pipewire-pulseaudio` / `pulseaudio-utils`)
-  para la salida de audio virtual, y `setpriv` (util-linux) para que `krfb` muera siempre con el programa.
+- Para ejecutar: `python3-gobject`, `gstreamer1-plugins-base`, `gstreamer1-plugins-good`, `pipewire-gstreamer` (Wayland) y el portal de tu escritorio (`xdg-desktop-portal-gnome`, `xdg-desktop-portal-kde`, `xdg-desktop-portal-hyprland` o `xdg-desktop-portal-wlr`).
+- Opcional: `python3-pyside6` para la interfaz gráfica, `pactl` (`pipewire-pulseaudio` / `pulseaudio-utils`) para la salida de audio virtual, `kscreen` + `krfb` + `setpriv` (KDE `--virtual-native`), `xrandr`/`xinput`/`xdotool` (X11).
 
 ```sh
-# Fedora
+# Fedora (Wayland: añade el portal de tu escritorio, p. ej. xdg-desktop-portal-gnome o xdg-desktop-portal-kde)
 sudo dnf install gcc make git nasm python3-gobject gstreamer1-plugins-base gstreamer1-plugins-good \
-     pipewire-gstreamer xdg-desktop-portal-kde kscreen krfb python3-pyside6
+     pipewire-gstreamer xdg-desktop-portal-gnome python3-pyside6
+
+# Ubuntu / Debian
+sudo apt install gcc make git nasm python3-gi gir1.2-gstreamer-1.0 gstreamer1.0-plugins-base \
+     gstreamer1.0-plugins-good gstreamer1.0-pipewire xdg-desktop-portal-gnome pulseaudio-utils
+
+# Arch Linux
+sudo pacman -S gcc make git nasm python-gobject gst-plugins-base gst-plugins-good \
+     gst-plugin-pipewire pyside6
 ```
 
+Puedes comprobar qué está disponible en tu escritorio en cualquier momento con `./bin/wup-desktop --doctor`.
+
 ## Instalación
+
+### Opción A — Release precompilada (Linux x86_64)
+
+Descarga `wup-desktop-<versión>-linux-x86_64.tar.gz` desde [GitHub Releases](https://github.com/simonn22/wup-desktop/releases) (no hace falta compilador, solo las dependencias de ejecución de arriba):
+
+```sh
+tar -xzf wup-desktop-*-linux-x86_64.tar.gz
+cd wup-desktop-*-linux-x86_64
+sh build.sh --desktop-entry   # opcional: crea la entrada «WUP Desktop» en el menú de aplicaciones
+./bin/wup-desktop-gui
+```
+
+### Opción B — Compilar desde el código fuente
 
 ```sh
 git clone https://github.com/simonn22/wup-desktop wup-desktop
@@ -44,8 +85,9 @@ cd wup-desktop
 sh build.sh
 ```
 
-`build.sh` descarga y compila `wup-stream` en `../wup-stream` (en la versión con la que se ha probado este
-proyecto; para otra: `WUP_STREAM_REF=<commit|etiqueta> sh build.sh`), compila `desktop2pad` y crea una
+`build.sh` usa una copia local en `../wup-homebrew` o `../wup-homebrew-main` (o clona `wup-homebrew` en
+`../wup-homebrew`; puedes personalizarlo con `WUP_HOMEBREW=/ruta/a/wup-homebrew` y/o
+`WUP_HOMEBREW_REF=<commit|etiqueta|rama> sh build.sh`), compila `libwupstream`, compila `desktop2pad` y crea una
 entrada «WUP Desktop» en el menú de aplicaciones.
 
 Para el mando y el táctil virtuales (una sola vez):
@@ -61,12 +103,12 @@ sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 
 ## Uso
 
-Abre WUP Stream en la consola y lanza:
+Abre **Stream** en el GamePad (pulsa **-** en el Homebrew Menu) y lanza:
 
 ```sh
 ./bin/wup-desktop-gui                 # interfaz gráfica
-./bin/wup-desktop                     # monitor real (el portal de KDE pregunta cuál)
-./bin/wup-desktop --virtual           # monitor virtual de KDE
+./bin/wup-desktop                     # monitor real (portal en Wayland; monitor primario o --output en X11)
+./bin/wup-desktop --virtual           # monitor virtual (KDE, GNOME, Sway, Hyprland)
 ./bin/wup-desktop --window            # una ventana concreta
 ./bin/wup-desktop --gamepad-only --image fondo.png   # solo mando, con una imagen fija en el GamePad
 ./bin/wup-desktop --gamepad-only --screen-off        # solo mando, con la pantalla del GamePad apagada
@@ -78,9 +120,16 @@ Combinaciones habituales:
 ```sh
 ./bin/wup-desktop --virtual --audio                       # con audio (suena también en el PC)
 ./bin/wup-desktop --virtual --audio-sink --audio-sink-default   # el audio va solo al GamePad
+./bin/wup-desktop --gamepad-only --screen-off --audio-sink --audio-sink-default  # mando + auriculares en el pad
 ./bin/wup-desktop --virtual --desktop-controls            # con controles de escritorio
 ./bin/wup-desktop --virtual --hw-scale                    # escalado por GPU (VA-API) con respaldo a CPU
+./bin/wup-desktop --doctor                                # diagnóstico del sistema (uinput, GStreamer, firewall...)
+./bin/wup-desktop --profile cemu                          # cargar preset integrado (cemu, steam, second_screen) o perfil guardado
 ```
+
+La interfaz sigue por defecto el idioma del sistema (español o inglés). Cámbialo con el selector de arriba a la
+derecha de la ventana; se aplica la próxima vez que abras la aplicación. Los mensajes del backend y de las
+herramientas de línea de comandos (también el panel de registro) están, por ahora, solo en español.
 
 Solo puede haber una instancia a la vez. Si algo quedó colgado tras un cierre brusco: `./bin/wup-desktop --cleanup`.
 
@@ -99,6 +148,7 @@ Mientras está pulsada, el resto de botones no llegan al mando virtual:
 | + R3 | Captura de pantalla |
 | + arriba / abajo | Brillo de la pantalla del GamePad |
 | + ZL | Apagar / encender la pantalla del GamePad |
+| + L3 | Activar / desactivar modo ratón (stick izq.: cursor, der.: rueda, A/ZR: izq., B/ZL: der, X: medio, L/R: atrás/adelante) |
 
 Las teclas salen por un teclado virtual («WUP GamePad Escritorio»).
 
@@ -123,7 +173,7 @@ también está desalineado. `--selftest` prueba el algoritmo sin GamePad.
 > La convención objetivo sale de servidores DSU que funcionan con CEMU (plano boca arriba = −1 g en Y, borde
 > superior al techo = +1 g en Z, borde izquierdo al techo = +1 g en X). El último paso, qué hace CEMU con esos
 > datos, no se ha podido verificar leyendo su código: valídalo en un juego y, si algún giro sale invertido,
-> ajusta el flip de ese eje en la pestaña **Giroscopio**.
+> ajusta el flip de ese eje en la pestaña **Giroscopio** (**Gyroscope** si la interfaz está en inglés).
 
 ## Configuración
 
@@ -137,7 +187,8 @@ sh tests/run.sh
 ```
 
 Prueban, sin necesidad de GamePad, la lógica de los controles de escritorio, el anillo de audio (con una
-simulación de deriva de reloj) y el algoritmo de calibración. `tests/fake_gamepad.py` simula un GamePad por UDP
+simulación de deriva de reloj), el algoritmo de calibración y la traducción de la interfaz (con un Qt
+simulado, sin necesitar PySide6). `tests/fake_gamepad.py` simula un GamePad por UDP
 con física realista y sirve para probar de punta a punta el backend real y `bin/wup-motion-check`.
 
 ## Estructura
@@ -149,12 +200,17 @@ wup-desktop/
 │   ├── inputs.c, inputs.h    # Mando, táctil y teclado virtuales (uinput) + servidor DSU
 │   ├── padmap.h              # Normalización de sticks, táctil y sensores
 │   ├── audiopipe.h           # Anillo de audio con ritmo de 800,8 muestras/frame
-│   └── desktop.h             # Lógica de los controles de escritorio
+│   ├── desktop.h             # Lógica de los controles de escritorio
+│   ├── rumble.h              # Modulación PWM por software para la vibración
+│   └── ctrl.h                # Canal de control en vivo por socket Unix (ajustes sin reiniciar)
 ├── wup_desktop/              # Paquete Python
-│   ├── cli.py                # Lanzador: portal KDE + GStreamer y gestión del backend
+│   ├── cli.py                # Lanzador: portal Wayland / X11 + GStreamer y gestión del backend
+│   ├── desktop.py            # Detección de escritorio, salidas, táctil y monitor virtual (KDE/GNOME/Sway/Hyprland/X11)
 │   ├── gui.py                # Interfaz gráfica (PySide6)
+│   ├── i18n.py               # Idiomas de la interfaz (español de origen, inglés en diccionario)
 │   ├── core.py               # Configuración, argumentos y parser de telemetría
-│   ├── clean.py              # Ciclo de vida de krfb, salida de audio virtual y bloqueo único
+│   ├── clean.py              # Limpieza de monitores virtuales, salida de audio virtual y bloqueo único
+│   ├── doctor.py             # Diagnóstico del sistema (--doctor) y enumeración de audio/salidas
 │   └── motion_check.py       # Calibración del movimiento por DSU
 ├── bin/                      # Comandos ejecutables (wup-desktop, wup-desktop-gui, wup-motion-check)
 ├── config/                   # defaults.json y regla udev (99-wup-uinput.rules)
@@ -166,16 +222,17 @@ wup-desktop/
 
 - **«Opción desconocida» al arrancar:** el binario es de una versión anterior. Ejecuta `sh build.sh`.
 - **No se crea el mando virtual:** falta la regla udev o el módulo `uinput` (ver Instalación).
-- **No encuentra el GamePad:** abre WUP Stream en la consola y comprueba que estáis en la misma red.
-- **CEMU cree que el GamePad mira al suelo:** ejecuta `wup-motion-check.py` (ver arriba).
+- **No encuentra el GamePad:** abre **Stream** en el GamePad (pulsa **-** en el Homebrew Menu) y comprueba que estáis en la misma red.
+- **CEMU cree que el GamePad mira al suelo:** ejecuta `./bin/wup-motion-check` (ver arriba).
 
 ## Créditos y licencia
 
-- Basado en **[wup-stream](https://github.com/ravensclawx/wup-stream)** de ravensclawx (GPL-3.0-or-later).
+- Basado en `libwupstream` de **[wup-homebrew](https://github.com/ravensclawx/wup-homebrew)** de ravensclawx (GPL-3.0-or-later).
   La librería `libwupstream` enlaza x264 (GPL-2.0-or-later) con un parche para el GamePad.
 - Parte del código se ha escrito con ayuda de asistentes de IA (Gemini y Claude).
 
 Copyright (C) 2026 simonn22. Licencia **GPL-3.0-or-later**: consulta [LICENSE](LICENSE).
 Como el programa enlaza `libwupstream` (y con ella x264), cualquier versión modificada que distribuyas también
-debe publicarse bajo una licencia GPL compatible, con su código fuente. Por eso este repositorio no incluye
-binarios: se compila con `build.sh`.
+debe publicarse bajo una licencia GPL compatible, con su código fuente completo correspondiente. El repositorio Git
+no incluye binarios, y cada GitHub Release precompilada adjunta su archivo `complete-source.tar.gz` con todo el
+código fuente exacto (`wup-desktop`, `libwupstream` y `x264` parcheado).
