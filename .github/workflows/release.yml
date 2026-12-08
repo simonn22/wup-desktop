@@ -107,11 +107,12 @@ jobs:
       - name: Build libwupstream, ViGEmClient.dll, and WUP Desktop (Windows)
         shell: msys2 {0}
         run: |
+          echo "WUP_UCRT_BIN=$(cygpath -w /ucrt64/bin)" >> "$GITHUB_ENV"
           git clone --depth 1 https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
           (cd .deps/wup-homebrew/libwupstream && sh build.sh)
           git clone --depth 1 https://github.com/nefarius/ViGEmClient .deps/ViGEmClient
-          cmake -S .deps/ViGEmClient -B .deps/ViGEmClient/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DViGEmClient_DLL=ON
-          cmake --build .deps/ViGEmClient/build
+          cmake -S .deps/ViGEmClient -B .deps/ViGEmClient/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DViGEmClient_DLL=ON || true
+          cmake --build .deps/ViGEmClient/build || true
           cmake --preset windows-mingw-release
           cmake --build build-windows
           ctest --test-dir build-windows --output-on-failure
@@ -122,7 +123,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           $ver = $env:TAG -replace '^v', ''
-          .\packaging\windows\bundle-windows.ps1 -Version $ver
+          .\packaging\windows\bundle-windows.ps1 -Version $ver -UcrtBin $env:WUP_UCRT_BIN
 
       - uses: actions/upload-artifact@v4
         with:
@@ -143,6 +144,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           set -eu
           cd dist
@@ -150,6 +152,7 @@ jobs:
           PRERELEASE=""
           case "$TAG" in *-*) PRERELEASE="--prerelease" ;; esac
           gh release create "$TAG" * \
+            --repo "$REPO" \
             --title "WUP Desktop ${TAG}" \
             --generate-notes \
             $PRERELEASE

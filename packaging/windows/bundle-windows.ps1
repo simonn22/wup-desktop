@@ -20,6 +20,19 @@ $VddStage = Join-Path $StageDir "drivers\vdd"
 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $StageDir
 New-Item -ItemType Directory -Force -Path $AppStage, $VigemStage, $VddStage, (Join-Path $AppStage "config") | Out-Null
 
+# Auto-detect MSYS2 UCRT64 bin directory if default path does not exist (e.g. GitHub Actions D:\a\_temp\msys64)
+if (-not (Test-Path $UcrtBin)) {
+    $candidates = @(
+        $env:WUP_UCRT_BIN,
+        "D:\a\_temp\msys64\ucrt64\bin",
+        "C:\msys64\ucrt64\bin"
+    ) | Where-Object { $_ -and (Test-Path $_) }
+    if ($candidates) {
+        $UcrtBin = $candidates | Select-Object -First 1
+    }
+}
+Write-Host "Using UCRT64 bin: $UcrtBin"
+
 # 1. Copy compiled binary, ViGEmClient.dll (if built), and default configuration
 Copy-Item (Join-Path $BuildDir "wup-desktop.exe") $AppStage
 Copy-Item "config\defaults.json" (Join-Path $AppStage "config\defaults.json")
