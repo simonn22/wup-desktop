@@ -10,44 +10,27 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  build-linux:
     runs-on: ubuntu-24.04
     steps:
-      - name: Descargar el codigo
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Instalar dependencias de compilacion
-        run: sudo apt-get update && sudo apt-get install -y build-essential nasm git python3
-
-      - name: Compilar (wup-homebrew + desktop2pad)
-        run: sh build.sh
-
-      - name: Pruebas unitarias
-        run: sh tests/run.sh
-
-      - name: Prueba de protocolo v3 (fake_gamepad)
+      - name: Install dependencies
         run: |
-          python3 - <<'PY'
-          import subprocess, time
-          fake = subprocess.Popen(
-              ["python3", "tests/fake_gamepad.py", "--t-end", "6"],
-              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-          )
-          pad = subprocess.Popen(
-              ["./build/desktop2pad", "--no-video", "--no-input", "--no-reconnect"],
-              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-          )
-          time.sleep(3)
-          pad.terminate()
-          out_pad, _ = pad.communicate(timeout=5)
-          fake.wait(timeout=5)
-          print(out_pad)
-          assert "S connected" in out_pad, "desktop2pad did not connect"
-          assert "S calibrated" in out_pad, "desktop2pad did not calibrate"
-          assert "S closed" in out_pad, "desktop2pad did not close cleanly"
-          PY
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build pkg-config nasm git python3 \
+            qt6-base-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
-      - name: Empaquetar release (binario x86_64 + fuentes GPL completas)
+      - name: Build libwupstream and WUP Desktop
+        run: |
+          git clone --depth 1 https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          (cd .deps/wup-homebrew/libwupstream && sh build.sh)
+          cmake --preset linux-release
+          cmake --build build-linux
+          ctest --test-dir build-linux --output-on-failure
+
+      - name: Package Linux binary and complete GPL source
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -55,20 +38,17 @@ jobs:
           OUT="$PWD/dist"
           rm -rf "$OUT"
           mkdir -p "$OUT"
+          strip build-linux/wup-desktop
 
-          strip build/desktop2pad
-          ldd build/desktop2pad
-
-          # --- 1. Paquete listo para usar (Linux x86_64) ---
           BIN_NAME="wup-desktop-${TAG}-linux-x86_64"
           BIN_DIR="$OUT/$BIN_NAME"
-          mkdir -p "$BIN_DIR/build"
-          cp -a bin wup_desktop config backend build.sh LICENSE README.md README.es.md "$BIN_DIR/"
-          find "$BIN_DIR" -name __pycache__ -prune -exec rm -rf {} +
-          chmod +x "$BIN_DIR/bin/wup-desktop" "$BIN_DIR/bin/wup-desktop-gui" "$BIN_DIR/bin/wup-motion-check" "$BIN_DIR/build.sh"
+          mkdir -p "$BIN_DIR/config"
+          cp build-linux/wup-desktop "$BIN_DIR/"
+          cp -a config/defaults.json config/99-wup-uinput.rules "$BIN_DIR/config/"
+          cp -a LICENSE README.md README.es.md "$BIN_DIR/"
 
-          WUP_SHA=$(git -C ../wup-homebrew rev-parse HEAD)
-          X264_SHA=$(git -C ../wup-homebrew/libwupstream/build/x264 rev-parse HEAD)
+          WUP_SHA=$(git -C .deps/wup-homebrew rev-parse HEAD)
+          X264_SHA=$(git -C .deps/wup-homebrew/libwupstream/build/x264 rev-parse HEAD)
           cat > "$BIN_DIR/THIRD_PARTY_LICENSES.txt" <<EOF
           WUP Desktop ${TAG} — Third-Party Licenses & Corresponding Source
           ================================================================
@@ -79,87 +59,97 @@ jobs:
           - libwupstream (from wup-homebrew, commit ${WUP_SHA}): GPL-3.0-or-later
             https://github.com/ravensclawx/wup-homebrew
 
-          - x264 (commit ${X264_SHA}, patched with libwupstream/x264-drh-mode.patch): GPL-2.0-or-later
+          - x264 (commit ${X264_SHA}, patched with x264-drh-mode.patch): GPL-2.0-or-later
             https://code.videolan.org/videolan/x264
 
-          The complete corresponding source code (WUP Desktop, libwupstream, and the patched x264 tree
-          used to compile build/desktop2pad) is published alongside this archive as:
-            wup-desktop-${TAG}-complete-source.tar.gz
+          - Qt 6: LGPL-3.0-only / GPL-3.0-only (https://www.qt.io/)
+          - Windows installer components: ViGEmBus (BSD-3-Clause / MIT), Virtual-Display-Driver (MIT)
           EOF
 
-          cp build/desktop2pad "$BIN_DIR/build/desktop2pad"
-          chmod +x "$BIN_DIR/build/desktop2pad"
-          # Garantizar mtime(desktop2pad) > mtime(backend/*) para la comprobacion de cli.py / --doctor
-          sleep 1
-          touch "$BIN_DIR/build/desktop2pad"
           tar -C "$OUT" -czf "$OUT/${BIN_NAME}.tar.gz" "$BIN_NAME"
 
-          # --- 2. Paquete de codigo fuente completo (cumplimiento GPL-3.0) ---
+          # Complete GPL corresponding source tarball
           SRC_NAME="wup-desktop-${TAG}-complete-source"
           SRC_DIR="$OUT/$SRC_NAME"
           mkdir -p "$SRC_DIR/wup-desktop" "$SRC_DIR/wup-homebrew/libwupstream" "$SRC_DIR/x264"
-
           git archive --format=tar HEAD | tar -C "$SRC_DIR/wup-desktop" -xf -
-          cp -a ../wup-homebrew/LICENSE "$SRC_DIR/wup-homebrew/"
-          for item in README.md build.sh wupstream.c wupstream.h x264-drh-mode.patch examples tools; do
-            cp -a "../wup-homebrew/libwupstream/$item" "$SRC_DIR/wup-homebrew/libwupstream/"
+          cp -a .deps/wup-homebrew/LICENSE "$SRC_DIR/wup-homebrew/"
+          for item in README.md build.sh wupstream.c wupstream.h x264-drh-mode.patch; do
+            cp -a ".deps/wup-homebrew/libwupstream/$item" "$SRC_DIR/wup-homebrew/libwupstream/"
           done
-          # x264 ya tiene aplicado x264-drh-mode.patch; limpiar objetos compilados antes de empaquetar
-          (cd ../wup-homebrew/libwupstream/build/x264 && make distclean >/dev/null 2>&1 || true)
-          tar -C ../wup-homebrew/libwupstream/build/x264 --exclude=.git -cf - . | tar -C "$SRC_DIR/x264" -xf -
-
+          (cd .deps/wup-homebrew/libwupstream/build/x264 && make distclean >/dev/null 2>&1 || true)
+          tar -C .deps/wup-homebrew/libwupstream/build/x264 --exclude=.git -cf - . | tar -C "$SRC_DIR/x264" -xf -
           tar -C "$OUT" -czf "$OUT/${SRC_NAME}.tar.gz" "$SRC_NAME"
 
-          # --- 3. Sumas SHA-256 ---
-          (cd "$OUT" && sha256sum "${BIN_NAME}.tar.gz" "${SRC_NAME}.tar.gz" > SHA256SUMS.txt)
-          cat "$OUT/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: |
+            dist/*.tar.gz
 
-      - name: Publicar GitHub Release
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64 toolchain and Qt 6
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git make mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-qt6-base
+
+      - name: Build libwupstream, ViGEmClient.dll, and WUP Desktop (Windows)
+        shell: msys2 {0}
+        run: |
+          git clone --depth 1 https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          (cd .deps/wup-homebrew/libwupstream && sh build.sh)
+          git clone --depth 1 https://github.com/nefarius/ViGEmClient .deps/ViGEmClient
+          cmake -S .deps/ViGEmClient -B .deps/ViGEmClient/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DViGEmClient_DLL=ON
+          cmake --build .deps/ViGEmClient/build
+          cmake --preset windows-mingw-release
+          cmake --build build-windows
+          ctest --test-dir build-windows --output-on-failure
+
+      - name: Stage app, drivers, and build Inno Setup installer
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ver = $env:TAG -replace '^v', ''
+          .\packaging\windows\bundle-windows.ps1 -Version $ver
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            dist/*-windows-x64-setup.exe
+
+  publish:
+    needs: [build-linux, build-windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           set -eu
+          cd dist
+          sha256sum * > SHA256SUMS.txt
           PRERELEASE=""
-          case "$TAG" in
-            *-*) PRERELEASE="--prerelease" ;;
-          esac
-
-          cat > dist/RELEASE_NOTES.md <<EOF
-          ### Instalación rápida (Linux x86_64)
-
-          Descarga \`wup-desktop-${TAG}-linux-x86_64.tar.gz\`, extráelo y ejecuta:
-
-          \`\`\`sh
-          tar -xzf wup-desktop-${TAG}-linux-x86_64.tar.gz
-          cd wup-desktop-${TAG}-linux-x86_64
-          sh build.sh --desktop-entry   # opcional: añade "WUP Desktop" al menú de aplicaciones
-          ./bin/wup-desktop-gui
-          \`\`\`
-
-          *(Requiere las dependencias de ejecución del sistema: \`python3-gobject\`, GStreamer, PipeWire y \`python3-pyside6\` para la GUI. Consulta el README para los paquetes de tu distribución y la regla \`udev\`.)*
-
-          ### Código fuente (GPL-3.0-or-later)
-
-          El archivo \`wup-desktop-${TAG}-complete-source.tar.gz\` contiene el código fuente completo correspondiente al binario incluido (\`wup-desktop\`, \`wup-homebrew/libwupstream\` y \`x264\` con \`x264-drh-mode.patch\` aplicado).
-
-          ---
-          EOF
-
-          NOTES=$(cat dist/RELEASE_NOTES.md)
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              "dist/wup-desktop-${TAG}-linux-x86_64.tar.gz" \
-              "dist/wup-desktop-${TAG}-complete-source.tar.gz" \
-              "dist/SHA256SUMS.txt" \
-              --clobber
-          else
-            gh release create "$TAG" \
-              "dist/wup-desktop-${TAG}-linux-x86_64.tar.gz" \
-              "dist/wup-desktop-${TAG}-complete-source.tar.gz" \
-              "dist/SHA256SUMS.txt" \
-              --title "WUP Desktop ${TAG}" \
-              --notes "$NOTES" \
-              --generate-notes \
-              $PRERELEASE
-          fi
+          case "$TAG" in *-*) PRERELEASE="--prerelease" ;; esac
+          gh release create "$TAG" * \
+            --title "WUP Desktop ${TAG}" \
+            --generate-notes \
+            $PRERELEASE

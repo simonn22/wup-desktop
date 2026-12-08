@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 simonn22
+# Stages the Windows x64 application + Qt 6 + UCRT64 DLLs + ViGEmBus + Virtual Display Driver
+# and compiles the all-in-one Inno Setup installer.
+param(
+    [string]$BuildDir = "build-windows",
+    [string]$Version = "2.0.0",
+    [string]$UcrtBin = "C:\msys64\ucrt64\bin",
+    [string]$StageDir = "dist\windows-stage",
+    [string]$OutputDir = "dist",
+    [switch]$SkipDownloadDrivers
+)
+
+$ErrorActionPreference = "Stop"
+
+$AppStage = Join-Path $StageDir "app"
+$VigemStage = Join-Path $StageDir "drivers\vigem"
+$VddStage = Join-Path $StageDir "drivers\vdd"
+
+Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $StageDir
+New-Item -ItemType Directory -Force -Path $AppStage, $VigemStage, $VddStage, (Join-Path $AppStage "config") | Out-Null
+
+# 1. Copy compiled binary, ViGEmClient.dll (if built), and default configuration
+Copy-Item (Join-Path $BuildDir "wup-desktop.exe") $AppStage
+Copy-Item "config\defaults.json" (Join-Path $AppStage "config\defaults.json")
+$vigemDll = Get-ChildItem -Path $BuildDir, ".deps\ViGEmClient\build" -Recurse -Filter "ViGEmClient.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($vigemDll) {
+    Copy-Item -Force $vigemDll.FullName $AppStage
+}
+
+# 2. Deploy Qt 6 runtime DLLs and platform plugin
+$windeploy = Join-Path $UcrtBin "windeployqt6.exe"
+if (-not (Test-Path $windeploy)) { $windeploy = Join-Path $UcrtBin "windeployqt-qt6.exe" }
+if (Test-Path $windeploy) {
+    & $windeploy --release --no-translations --no-opengl-sw --no-system-d3d-compiler (Join-Path $AppStage "wup-desktop.exe")
+}
+
+# 3. Copy required MinGW UCRT64 runtime DLLs
+$env:PATH = "$UcrtBin;$env:PATH"
+$lddOut = & (Join-Path $UcrtBin "..\usr\bin\ldd.exe") (Join-Path $AppStage "wup-desktop.exe") 2>$null
+if ($lddOut) {
+    foreach ($line in $lddOut) {
+        if ($line -match "=>\s+(/ucrt64/bin/\S+\.dll)") {
+            $rel = $Matches[1] -replace "^/ucrt64/bin/", ""
+            $src = Join-Path $UcrtBin $rel
+            if (Test-Path $src) {
+                Copy-Item -Force $src $AppStage
+            }
+        }
+    }
+}
+
+# 4. Stage ViGEmBus official WHQL setup + ViGEmClient.dll + signed Virtual Display Driver
+if (-not $SkipDownloadDrivers) {
+    # ViGEmBus v1.22.0 (official WHQL-signed driver)
+    $vigemUrl = "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe"
+    Invoke-WebRequest -Uri $vigemUrl -OutFile (Join-Path $VigemStage "ViGEmBus_Setup.exe")
+
+    # VirtualDrivers/Virtual-Display-Driver (MIT, SignPath-signed driver-only x64 zip)
+    try {
+        $vddRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest"
+        $asset = $vddRelease.assets | Where-Object { $_.name -match "Driver.*x64.*\.zip$" -or $_.name -match "x64.*\.zip$" } | Select-Object -First 1
+        if ($asset) {
+            $vddZip = Join-Path $env:TEMP "vdd-x64.zip"
+            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $vddZip
+            Expand-Archive -Path $vddZip -DestinationPath $VddStage -Force
+        }
+    } catch {
+        Write-Warning "Could not fetch Virtual-Display-Driver release asset: $_"
+    }
+}
+
+# 5. Build Inno Setup installer if ISCC.exe is installed
+$iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+    $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+}
+if ($iscc) {
+    & $iscc "/DAppVersion=$Version" "/DStageDir=$(Resolve-Path $StageDir)" "/DOutputDir=$(Resolve-Path $OutputDir)" "packaging\windows\wup-desktop.iss"
+} else {
+    Write-Warning "ISCC.exe not found; staged files are ready in $StageDir."
+}
