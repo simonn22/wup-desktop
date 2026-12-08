@@ -121,6 +121,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ver = $env:TAG -replace '^v', ''
           .\packaging\windows\bundle-windows.ps1 -Version $ver -UcrtBin $env:WUP_UCRT_BIN

@@ -33,12 +33,15 @@ if (-not (Test-Path $UcrtBin)) {
 }
 Write-Host "Using UCRT64 bin: $UcrtBin"
 
-# 1. Copy compiled binary, ViGEmClient.dll (if built), and default configuration
+# 1. Copy compiled binary, ViGEmClient.dll (MinGW builds it as libViGEmClient.dll), and default configuration
 Copy-Item (Join-Path $BuildDir "wup-desktop.exe") $AppStage
 Copy-Item "config\defaults.json" (Join-Path $AppStage "config\defaults.json")
-$vigemDll = Get-ChildItem -Path $BuildDir, ".deps\ViGEmClient\build" -Recurse -Filter "ViGEmClient.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
+$vigemDll = Get-ChildItem -Path $BuildDir, ".deps\ViGEmClient\build" -Recurse -Filter "*ViGEmClient.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($vigemDll) {
-    Copy-Item -Force $vigemDll.FullName $AppStage
+    Copy-Item -Force $vigemDll.FullName (Join-Path $AppStage "ViGEmClient.dll")
+    Write-Host "Bundled ViGEmClient.dll from $($vigemDll.FullName)"
+} else {
+    Write-Warning "ViGEmClient.dll was not found!"
 }
 
 # 2. Deploy Qt 6 runtime DLLs and platform plugin
@@ -50,14 +53,27 @@ if (Test-Path $windeploy) {
 
 # 3. Copy required MinGW UCRT64 runtime DLLs
 $env:PATH = "$UcrtBin;$env:PATH"
-$lddOut = & (Join-Path $UcrtBin "..\usr\bin\ldd.exe") (Join-Path $AppStage "wup-desktop.exe") 2>$null
-if ($lddOut) {
-    foreach ($line in $lddOut) {
-        if ($line -match "=>\s+(/ucrt64/bin/\S+\.dll)") {
-            $rel = $Matches[1] -replace "^/ucrt64/bin/", ""
-            $src = Join-Path $UcrtBin $rel
-            if (Test-Path $src) {
-                Copy-Item -Force $src $AppStage
+foreach ($coreDll in @("libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll")) {
+    $src = Join-Path $UcrtBin $coreDll
+    if (Test-Path $src) { Copy-Item -Force $src $AppStage }
+}
+$lddExe = Join-Path $UcrtBin "..\..\usr\bin\ldd.exe"
+if (Test-Path $lddExe) {
+    $bins = @((Join-Path $AppStage "wup-desktop.exe"))
+    if (Test-Path (Join-Path $AppStage "ViGEmClient.dll")) {
+        $bins += (Join-Path $AppStage "ViGEmClient.dll")
+    }
+    foreach ($bin in $bins) {
+        $lddOut = & $lddExe $bin 2>$null
+        if ($lddOut) {
+            foreach ($line in $lddOut) {
+                if ($line -match "=>\s+(/ucrt64/bin/\S+\.dll)") {
+                    $rel = $Matches[1] -replace "^/ucrt64/bin/", ""
+                    $src = Join-Path $UcrtBin $rel
+                    if (Test-Path $src) {
+                        Copy-Item -Force $src $AppStage
+                    }
+                }
             }
         }
     }
@@ -71,9 +87,12 @@ if (-not $SkipDownloadDrivers) {
 
     # VirtualDrivers/Virtual-Display-Driver (MIT, SignPath-signed driver-only x64 zip)
     try {
-        $vddRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest"
+        $headers = @{ "User-Agent" = "wup-desktop-ci" }
+        if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
+        $vddRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest" -Headers $headers
         $asset = $vddRelease.assets | Where-Object { $_.name -match "Driver.*x64.*\.zip$" -or $_.name -match "x64.*\.zip$" } | Select-Object -First 1
         if ($asset) {
+            Write-Host "Downloading Virtual Display Driver: $($asset.name)"
             $vddZip = Join-Path $env:TEMP "vdd-x64.zip"
             Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $vddZip
             Expand-Archive -Path $vddZip -DestinationPath $VddStage -Force
@@ -84,12 +103,14 @@ if (-not $SkipDownloadDrivers) {
 }
 
 # 5. Build Inno Setup installer if ISCC.exe is installed
+New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
     $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
 }
 if ($iscc) {
-    & $iscc "/DAppVersion=$Version" "/DStageDir=$(Resolve-Path $StageDir)" "/DOutputDir=$(Resolve-Path $OutputDir)" "packaging\windows\wup-desktop.iss"
+    & $iscc "/DAppVersion=$Version" "/DStageDir=$((Resolve-Path $StageDir).Path)" "/DOutputDir=$((Resolve-Path $OutputDir).Path)" "packaging\windows\wup-desktop.iss"
+    if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
 } else {
-    Write-Warning "ISCC.exe not found; staged files are ready in $StageDir."
+    throw "ISCC.exe (Inno Setup 6) not found."
 }
