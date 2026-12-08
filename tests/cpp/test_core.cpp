@@ -62,6 +62,51 @@ void test_audiopipe() {
     CHECK(st.underruns == 0);
     CHECK(st.dropped == 0);
     CHECK(ring.buffered_frames() < wup::AudioRing::kHighFrames);
+
+    // Full 60s deterministic clock-drift test (0%, +0.2%, -0.2%) with continuous triangle wave
+    const double drifts[3] = {0.0, 0.002, -0.002};
+    std::vector<int16_t> blk(480 * 2);
+    for (int d = 0; d < 3; ++d) {
+        ring.reset();
+        long seq = 0, prev = -1, exact_gaps = 0, big_jumps = 0, bad = 0, total_out = 0;
+        double tprod = 0.0;
+        const double prodrate = 48000.0 * (1.0 + drifts[d]);
+        for (int frames = 0; frames < 3600; ++frames) {
+            const double tcons = (frames + 1) / 59.94;
+            while (tprod < tcons) {
+                for (int i = 0; i < 480; ++i) {
+                    const long ph = seq % 32000;
+                    const int16_t s = static_cast<int16_t>(ph < 16000 ? ph : 32000 - ph);
+                    blk[i * 2] = s;
+                    blk[i * 2 + 1] = s;
+                    seq++;
+                }
+                ring.push(blk.data(), 480);
+                tprod += 480.0 / prodrate;
+            }
+            const int n = ring.next_count();
+            ring.take(out.data(), n);
+            total_out += n;
+            for (int i = 0; i < n; ++i) {
+                const int v = out[i * 2];
+                if (out[i * 2] != out[i * 2 + 1]) bad++;
+                if (v == 0 && prev < 0) continue;
+                if (prev >= 0) {
+                    const long diff = std::labs(static_cast<long>(v) - prev);
+                    if (diff != 1) exact_gaps++;
+                    if (diff > 3) big_jumps++;
+                }
+                prev = v;
+            }
+        }
+        const auto dst = ring.stats();
+        CHECK(total_out == 3600L * 8008 / 10);
+        CHECK(dst.underruns == 0);
+        CHECK(dst.dropped == 0);
+        CHECK(bad == 0);
+        if (d == 0) CHECK(exact_gaps == 0);
+        else CHECK(big_jumps == 0);
+    }
 }
 
 void test_rumble() {
