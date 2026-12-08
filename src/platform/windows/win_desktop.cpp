@@ -7,9 +7,14 @@
 #endif
 #include <winsock2.h>
 #include <windows.h>
+#include <initguid.h>
 #include <dwmapi.h>
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
+
+#ifndef DWMWA_CLOAKED
+#  define DWMWA_CLOAKED 14
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -127,8 +132,8 @@ public:
         std::vector<AudioSourceInfo> out;
         const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         IMMDeviceEnumerator* enumerator = nullptr;
-        if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                                       __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator)))) {
+        if (SUCCEEDED(CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL,
+                                       IID_IMMDeviceEnumerator, reinterpret_cast<void**>(&enumerator)))) {
             IMMDeviceCollection* col = nullptr;
             if (SUCCEEDED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) && col) {
                 UINT count = 0;

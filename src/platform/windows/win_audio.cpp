@@ -76,8 +76,8 @@ private:
         IAudioClient* client = nullptr;
         IAudioCaptureClient* capture = nullptr;
 
-        if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
-                                       __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator)))) {
+        if (SUCCEEDED(CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL,
+                                       IID_IMMDeviceEnumerator, reinterpret_cast<void**>(&enumerator)))) {
             HRESULT hr = E_FAIL;
             if (!cfg_.device.empty()) {
                 const std::wstring id = utf8_to_wide(cfg_.device);
@@ -87,7 +87,7 @@ private:
                 hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
             }
             if (SUCCEEDED(hr) && device &&
-                SUCCEEDED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                SUCCEEDED(device->Activate(IID_IAudioClient, CLSCTX_ALL, nullptr,
                                            reinterpret_cast<void**>(&client)))) {
                 WAVEFORMATEX fmt{};
                 fmt.wFormatTag = WAVE_FORMAT_PCM;
@@ -102,7 +102,7 @@ private:
                                     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
                 constexpr REFERENCE_TIME kBufDur = 200000; // 20 ms
                 if (SUCCEEDED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, kBufDur, 0, &fmt, nullptr)) &&
-                    SUCCEEDED(client->GetService(__uuidof(IAudioCaptureClient), reinterpret_cast<void**>(&capture))) &&
+                    SUCCEEDED(client->GetService(IID_IAudioCaptureClient, reinterpret_cast<void**>(&capture))) &&
                     SUCCEEDED(client->Start())) {
                     if (on_log_) on_log_("Captura de audio WASAPI Loopback iniciada (48 kHz estereo).");
                     std::vector<int16_t> silence;

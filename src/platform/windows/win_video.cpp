@@ -15,6 +15,10 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 
+#ifndef PW_RENDERFULLCONTENT
+#  define PW_RENDERFULLCONTENT 0x00000002
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -204,7 +208,7 @@ private:
 
         while (!stop_req_.load()) {
             IDXGIFactory1* factory = nullptr;
-            if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
+            if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory1, reinterpret_cast<void**>(&factory)))) {
                 if (on_log_) on_log_("Error al inicializar DXGI.");
                 return;
             }
@@ -259,7 +263,7 @@ private:
             }
 
             IDXGIOutput1* out1 = nullptr;
-            hr = chosen_output->QueryInterface(__uuidof(IDXGIOutput1), reinterpret_cast<void**>(&out1));
+            hr = chosen_output->QueryInterface(IID_IDXGIOutput1, reinterpret_cast<void**>(&out1));
             chosen_output->Release();
             if (FAILED(hr) || !out1) {
                 safe_release(ctx); safe_release(dev);
@@ -291,8 +295,8 @@ private:
             bool use_vp = false;
 
             if (cfg_.hw_scale &&
-                SUCCEEDED(dev->QueryInterface(__uuidof(ID3D11VideoDevice), reinterpret_cast<void**>(&vdev))) &&
-                SUCCEEDED(ctx->QueryInterface(__uuidof(ID3D11VideoContext), reinterpret_cast<void**>(&vctx)))) {
+                SUCCEEDED(dev->QueryInterface(IID_ID3D11VideoDevice, reinterpret_cast<void**>(&vdev))) &&
+                SUCCEEDED(ctx->QueryInterface(IID_ID3D11VideoContext, reinterpret_cast<void**>(&vctx)))) {
                 D3D11_VIDEO_PROCESSOR_CONTENT_DESC cd{};
                 cd.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
                 cd.InputWidth = static_cast<UINT>(src_w);
@@ -359,7 +363,7 @@ private:
                 if (FAILED(hr)) break;
 
                 ID3D11Texture2D* tex = nullptr;
-                if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&tex))) && tex && staging) {
+                if (SUCCEEDED(res->QueryInterface(IID_ID3D11Texture2D, reinterpret_cast<void**>(&tex))) && tex && staging) {
                     if (use_vp) {
                         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivd{};
                         ivd.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
