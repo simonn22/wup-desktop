@@ -9,6 +9,7 @@
 #  define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <mmreg.h>
 #include <audioclient.h>
 #include <avrt.h>
 #include <mmdeviceapi.h>

@@ -335,7 +335,10 @@ private:
                         dst_rc.bottom = static_cast<LONG>(touch_rect_.y1 * kVideoHeight);
                         vctx->VideoProcessorSetStreamDestRect(vp, 0, TRUE, &dst_rc);
                         D3D11_VIDEO_COLOR black{};
-                        black.RGBA = {0.0f, 0.0f, 0.0f, 1.0f};
+                        black.RGBA.R = 0.0f;
+                        black.RGBA.G = 0.0f;
+                        black.RGBA.B = 0.0f;
+                        black.RGBA.A = 1.0f;
                         vctx->VideoProcessorSetOutputBackgroundColor(vp, FALSE, &black);
                     }
                 }

@@ -81,6 +81,7 @@ target_link_libraries(wup_core
         "${WUPSTREAM_LIBRARY}"
 )
 if(WIN32)
+    target_compile_definitions(wup_core PUBLIC NOMINMAX)
     target_link_libraries(wup_core PUBLIC ws2_32 winmm)
 elseif(UNIX AND NOT APPLE)
     target_link_libraries(wup_core PUBLIC m ${CMAKE_DL_LIBS})

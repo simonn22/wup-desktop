@@ -8,6 +8,9 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <initguid.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <audioclient.h>
 #include <dwmapi.h>
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>

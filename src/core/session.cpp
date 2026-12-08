@@ -470,13 +470,13 @@ void StreamSession::run_loop() {
             }
 
             // Gyro stationary bias estimation
-            bool near = true;
+            bool is_near = true;
             for (size_t i = 0; i < 3; ++i) {
                 const float centre = calibrated ? bias[i] : 0.0f;
                 const float tol = calibrated ? static_cast<float>(kNearTol) : static_cast<float>(kNearTolFirst);
-                if (std::fabs(static_cast<float>(in.gyro[i]) - centre) > tol) near = false;
+                if (std::fabs(static_cast<float>(in.gyro[i]) - centre) > tol) is_near = false;
             }
-            bool still = near && (win_n > 0);
+            bool still = is_near && (win_n > 0);
             for (size_t i = 0; i < 3; ++i) {
                 if (win_n > 0 && std::abs(in.gyro[i] - ref[i]) > kStillTol) still = false;
             }
@@ -487,7 +487,7 @@ void StreamSession::run_loop() {
                     ref[i] = in.gyro[i];
                 }
             }
-            if (near) {
+            if (is_near) {
                 for (size_t i = 0; i < 3; ++i) win_sum[i] += in.gyro[i];
                 if (++win_n >= cal_win) {
                     for (size_t i = 0; i < 3; ++i) {
