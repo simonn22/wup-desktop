@@ -14,9 +14,18 @@
 #include <dwmapi.h>
 #include <mmdeviceapi.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <setupapi.h>
+#include <cfgmgr32.h>
+#include <devguid.h>
 
 #ifndef DWMWA_CLOAKED
 #  define DWMWA_CLOAKED 14
+#endif
+#ifndef DN_HAS_PROBLEM
+#  define DN_HAS_PROBLEM 0x00000400
+#endif
+#ifndef CM_PROB_DISABLED
+#  define CM_PROB_DISABLED 0x00000016
 #endif
 
 #include <algorithm>
@@ -53,20 +62,117 @@ bool is_virtual_display_string(const std::string& s) {
            l.find("virtualdisplaydriver") != std::string::npos;
 }
 
+std::string read_dev_reg_string(HDEVINFO hdev, SP_DEVINFO_DATA* data, DWORD prop) {
+    DWORD reg_type = 0;
+    DWORD needed = 0;
+    SetupDiGetDeviceRegistryPropertyW(hdev, data, prop, &reg_type, nullptr, 0, &needed);
+    if (needed < sizeof(wchar_t)) return {};
+    std::vector<wchar_t> buf(needed / sizeof(wchar_t) + 2, L'\0');
+    if (!SetupDiGetDeviceRegistryPropertyW(hdev, data, prop, &reg_type,
+                                           reinterpret_cast<PBYTE>(buf.data()),
+                                           static_cast<DWORD>(buf.size() * sizeof(wchar_t)),
+                                           nullptr)) {
+        return {};
+    }
+    return wide_to_utf8(buf.data());
+}
+
+bool dev_hardware_id_matches_vdd(HDEVINFO hdev, SP_DEVINFO_DATA* data) {
+    DWORD reg_type = 0;
+    DWORD needed = 0;
+    SetupDiGetDeviceRegistryPropertyW(hdev, data, SPDRP_HARDWAREID, &reg_type, nullptr, 0, &needed);
+    if (needed < sizeof(wchar_t)) return false;
+    std::vector<wchar_t> buf(needed / sizeof(wchar_t) + 2, L'\0');
+    if (!SetupDiGetDeviceRegistryPropertyW(hdev, data, SPDRP_HARDWAREID, &reg_type,
+                                           reinterpret_cast<PBYTE>(buf.data()),
+                                           static_cast<DWORD>(buf.size() * sizeof(wchar_t)),
+                                           nullptr)) {
+        return false;
+    }
+    const wchar_t* p = buf.data();
+    const wchar_t* end = buf.data() + buf.size();
+    while (p < end && *p != L'\0') {
+        if (is_virtual_display_string(wide_to_utf8(p))) return true;
+        while (p < end && *p != L'\0') ++p;
+        ++p;
+    }
+    return false;
+}
+
 } // namespace
 
-std::string find_windows_virtual_display_device() {
+WindowsVddStatus probe_windows_virtual_display() {
+    WindowsVddStatus detached{};
+
     DISPLAY_DEVICEW dd{};
     dd.cb = sizeof(dd);
     for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
-        if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0) continue;
         const std::string dev_str = wide_to_utf8(dd.DeviceString);
         const std::string dev_id = wide_to_utf8(dd.DeviceID);
         if (is_virtual_display_string(dev_str) || is_virtual_display_string(dev_id)) {
-            return wide_to_utf8(dd.DeviceName);
+            if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) != 0) {
+                return WindowsVddStatus{WindowsVddState::Active, wide_to_utf8(dd.DeviceName), dev_str};
+            }
+            if (detached.state == WindowsVddState::NotInstalled) {
+                detached = WindowsVddStatus{WindowsVddState::Detached, wide_to_utf8(dd.DeviceName), dev_str};
+            }
+        }
+        dd = {};
+        dd.cb = sizeof(dd);
+    }
+
+    if (detached.state == WindowsVddState::Detached) {
+        return detached;
+    }
+
+    // Fallback: inspect PnP Display adapters so we can distinguish a disabled/broken VDD
+    // node (e.g. Root\MttVDD with CM_PROB_DISABLED) from a completely missing driver.
+    HDEVINFO hdev = SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, nullptr, nullptr, DIGCF_PRESENT);
+    if (hdev != INVALID_HANDLE_VALUE) {
+        WindowsVddStatus fallback{};
+        SP_DEVINFO_DATA data{};
+        data.cbSize = sizeof(data);
+        for (DWORD i = 0; SetupDiEnumDeviceInfo(hdev, i, &data); ++i) {
+            const std::string desc = read_dev_reg_string(hdev, &data, SPDRP_DEVICEDESC);
+            const std::string friendly = read_dev_reg_string(hdev, &data, SPDRP_FRIENDLYNAME);
+            const bool matched = is_virtual_display_string(desc) ||
+                                 is_virtual_display_string(friendly) ||
+                                 dev_hardware_id_matches_vdd(hdev, &data);
+            if (!matched) continue;
+
+            const std::string label = !friendly.empty() ? friendly : (!desc.empty() ? desc : "Virtual Display Driver");
+            ULONG dev_status = 0;
+            ULONG problem_num = 0;
+            if (CM_Get_DevNode_Status(&dev_status, &problem_num, data.DevInst, 0) == CR_SUCCESS) {
+                if ((dev_status & DN_HAS_PROBLEM) != 0) {
+                    if (problem_num == CM_PROB_DISABLED) {
+                        fallback = WindowsVddStatus{
+                            WindowsVddState::DisabledOrError, {},
+                            "Instalado pero deshabilitado en el Administrador de dispositivos (" + label + ")"
+                        };
+                    } else {
+                        fallback = WindowsVddStatus{
+                            WindowsVddState::DisabledOrError, {},
+                            "Instalado con error de dispositivo (" + label + ", codigo " + std::to_string(problem_num) + ")"
+                        };
+                    }
+                    break;
+                }
+                fallback = WindowsVddStatus{WindowsVddState::Detached, {}, label};
+            }
+        }
+        SetupDiDestroyDeviceInfoList(hdev);
+        if (fallback.state != WindowsVddState::NotInstalled) {
+            return fallback;
         }
     }
-    return {};
+
+    return WindowsVddStatus{};
+}
+
+std::string find_windows_virtual_display_device() {
+    const WindowsVddStatus st = probe_windows_virtual_display();
+    return (st.state == WindowsVddState::Active) ? st.device_name : std::string{};
 }
 
 namespace {
@@ -201,13 +307,38 @@ public:
         });
 
         // 2. Virtual Display Driver
-        const std::string vdev = find_windows_virtual_display_device();
-        const bool has_vdd = !vdev.empty();
-        checks.push_back({
-            "Monitor virtual (VDD / SudoVDA)", has_vdd, !has_vdd,
-            has_vdd ? ("Detectado en " + vdev) : "No detectado (el modo monitor real funciona igualmente)",
-            has_vdd ? "" : "Activa el driver de monitor virtual en el instalador de WUP Desktop."
-        });
+        const WindowsVddStatus vdd = probe_windows_virtual_display();
+        switch (vdd.state) {
+        case WindowsVddState::Active:
+            checks.push_back({
+                "Monitor virtual (VDD / SudoVDA)", true, false,
+                "Detectado en " + vdd.device_name,
+                ""
+            });
+            break;
+        case WindowsVddState::DisabledOrError:
+            checks.push_back({
+                "Monitor virtual (VDD / SudoVDA)", false, true,
+                vdd.detail,
+                "Habilita \"Virtual Display Driver\" en el Administrador de dispositivos (Adaptadores de pantalla) o reinstala WUP Desktop."
+            });
+            break;
+        case WindowsVddState::Detached:
+            checks.push_back({
+                "Monitor virtual (VDD / SudoVDA)", false, true,
+                "Instalado pero desconectado del escritorio (" + (vdd.detail.empty() ? "VDD" : vdd.detail) + ")",
+                "Activa \"Extender estas pantallas\" en Configuracion de pantalla de Windows (Win+P) y verifica C:\\VirtualDisplayDriver\\vdd_settings.xml."
+            });
+            break;
+        case WindowsVddState::NotInstalled:
+        default:
+            checks.push_back({
+                "Monitor virtual (VDD / SudoVDA)", false, true,
+                "No detectado (el modo monitor real funciona igualmente)",
+                "Activa el driver de monitor virtual en el instalador de WUP Desktop."
+            });
+            break;
+        }
 
         // 3. DSU UDP port 26760
         WSADATA wsa{};

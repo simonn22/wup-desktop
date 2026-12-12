@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+﻿# SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 simonn22
 # Stages the Windows x64 application + Qt 6 + UCRT64 DLLs + ViGEmBus + Virtual Display Driver
 # and compiles the all-in-one Inno Setup installer.
@@ -97,6 +97,29 @@ if (-not $SkipDownloadDrivers) {
     $vddZip = Join-Path $env:TEMP "vdd-x64.zip"
     Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $vddZip
     Expand-Archive -Path $vddZip -DestinationPath $VddStage -Force
+
+    # nefarius/nefcon (MIT) — required to create/remove the Root\MttVDD virtual display device node
+    $nefconRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/nefarius/nefcon/releases/latest" -Headers $headers
+    $nefconAsset = $nefconRelease.assets | Where-Object { $_.name -match "\.zip$" } | Select-Object -First 1
+    if (-not $nefconAsset) {
+        throw "Could not locate zip asset in nefarius/nefcon latest release."
+    }
+    Write-Host "Downloading nefcon: $($nefconAsset.name)"
+    $nefconZip = Join-Path $env:TEMP "nefcon.zip"
+    $nefconTmp = Join-Path $env:TEMP "nefcon-extract"
+    Invoke-WebRequest -Uri $nefconAsset.browser_download_url -OutFile $nefconZip
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $nefconTmp
+    Expand-Archive -Path $nefconZip -DestinationPath $nefconTmp -Force
+    $nefconBins = Get-ChildItem -Path $nefconTmp -Recurse -File | Where-Object {
+        ($_.Name -eq "nefconc.exe" -or $_.Name -eq "nefconw.exe") -and $_.FullName -match "(?i)[\\/]x64[\\/]"
+    }
+    if (-not $nefconBins) {
+        throw "Could not locate x64 nefconc.exe/nefconw.exe inside $($nefconAsset.name)."
+    }
+    foreach ($bin in $nefconBins) {
+        Copy-Item -Force $bin.FullName (Join-Path $VddStage $bin.Name)
+        Write-Host "Bundled $($bin.Name) from $($bin.FullName)"
+    }
 }
 
 # 5. Build Inno Setup installer if ISCC.exe is installed

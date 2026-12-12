@@ -298,16 +298,23 @@ public:
 
         target_device_ = cfg.output_name;
         if (cfg.mode == "virtual" || cfg.mode == "native") {
-            const std::string vdev = find_windows_virtual_display_device();
-            if (vdev.empty()) {
+            const WindowsVddStatus vdd = probe_windows_virtual_display();
+            if (vdd.state != WindowsVddState::Active || vdd.device_name.empty()) {
                 if (on_log_) {
-                    on_log_("No se encontro ningun driver de monitor virtual (Virtual Display Driver / SudoVDA). "
-                            "Reinstala WUP Desktop activando el componente de monitor virtual.");
+                    if (vdd.state == WindowsVddState::DisabledOrError) {
+                        on_log_(vdd.detail + ". Habilita \"Virtual Display Driver\" en el Administrador de dispositivos o reinstala WUP Desktop.");
+                    } else if (vdd.state == WindowsVddState::Detached) {
+                        on_log_("El monitor virtual esta instalado pero desconectado del escritorio. "
+                                "Activa \"Extender estas pantallas\" (Win+P) y verifica C:\\VirtualDisplayDriver\\vdd_settings.xml.");
+                    } else {
+                        on_log_("No se encontro ningun driver de monitor virtual (Virtual Display Driver / SudoVDA). "
+                                "Reinstala WUP Desktop activando el componente de monitor virtual.");
+                    }
                 }
                 return false;
             }
-            set_virtual_display_mode_854x480(vdev, on_log_);
-            target_device_ = vdev;
+            set_virtual_display_mode_854x480(vdd.device_name, on_log_);
+            target_device_ = vdd.device_name;
         }
 
         {
