@@ -14,8 +14,9 @@ CtrlIpcServer::CtrlIpcServer(QObject* parent) : QObject(parent) {
     connect(&server_, &QLocalServer::newConnection, this, [this]() {
         while (QLocalSocket* sock = server_.nextPendingConnection()) {
             auto buf = std::make_shared<QByteArray>();
-            connect(sock, &QLocalSocket::readyRead, this, [this, sock, buf]() {
-                buf->append(sock->readAll());
+            auto drain_lines = [this, sock, buf]() {
+                const QByteArray chunk = sock->readAll();
+                if (!chunk.isEmpty()) buf->append(chunk);
                 const qsizetype last_nl = buf->lastIndexOf('\n');
                 if (last_nl >= 0) {
                     const QByteArray complete = buf->left(last_nl + 1);
@@ -24,16 +25,29 @@ CtrlIpcServer::CtrlIpcServer(QObject* parent) : QObject(parent) {
                         on_command_(complete.toStdString());
                     }
                 }
-            });
-            connect(sock, &QLocalSocket::disconnected, this, [this, sock, buf]() {
+            };
+            auto flush_remaining = [this, sock, buf]() {
+                const QByteArray chunk = sock->readAll();
+                if (!chunk.isEmpty()) buf->append(chunk);
                 if (!buf->isEmpty()) {
-                    if (on_command_) {
-                        on_command_(buf->toStdString());
-                    }
+                    const std::string rest = buf->toStdString();
                     buf->clear();
+                    if (on_command_) {
+                        on_command_(rest);
+                    }
                 }
                 sock->deleteLater();
-            });
+            };
+
+            connect(sock, &QLocalSocket::readyRead, this, drain_lines);
+            connect(sock, &QLocalSocket::disconnected, this, flush_remaining);
+
+            if (sock->bytesAvailable() > 0) {
+                drain_lines();
+            }
+            if (sock->state() == QLocalSocket::UnconnectedState) {
+                flush_remaining();
+            }
         }
     });
 }
@@ -63,11 +77,13 @@ void CtrlIpcServer::stop() {
 
 bool CtrlIpcServer::send_command(const std::string& cmd, const std::string& endpoint) {
     if (cmd.empty()) return false;
+    std::string payload = cmd;
+    if (payload.back() != '\n') payload.push_back('\n');
     const QString name = QString::fromStdString(endpoint.empty() ? Config::default_ctrl_endpoint() : endpoint);
     QLocalSocket sock;
     sock.connectToServer(name, QIODevice::WriteOnly);
     if (!sock.waitForConnected(250)) return false;
-    sock.write(cmd.data(), static_cast<qint64>(cmd.size()));
+    sock.write(payload.data(), static_cast<qint64>(payload.size()));
     sock.flush();
     sock.waitForBytesWritten(250);
     sock.disconnectFromServer();
