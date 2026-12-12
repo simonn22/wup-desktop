@@ -24,6 +24,10 @@ CtrlIpcServer::CtrlIpcServer(QObject* parent) : QObject(parent) {
                     if (on_command_) {
                         on_command_(complete.toStdString());
                     }
+                    if (sock->isWritable()) {
+                        sock->write("OK\n", 3);
+                        sock->flush();
+                    }
                 }
             };
             auto flush_remaining = [this, sock, buf]() {
@@ -81,11 +85,16 @@ bool CtrlIpcServer::send_command(const std::string& cmd, const std::string& endp
     if (payload.back() != '\n') payload.push_back('\n');
     const QString name = QString::fromStdString(endpoint.empty() ? Config::default_ctrl_endpoint() : endpoint);
     QLocalSocket sock;
-    sock.connectToServer(name, QIODevice::WriteOnly);
+    sock.connectToServer(name, QIODevice::ReadWrite);
     if (!sock.waitForConnected(250)) return false;
     sock.write(payload.data(), static_cast<qint64>(payload.size()));
     sock.flush();
-    sock.waitForBytesWritten(250);
+    while (sock.bytesToWrite() > 0) {
+        if (!sock.waitForBytesWritten(250)) break;
+    }
+    // Wait briefly for server acknowledgement so Windows Named Pipes never close
+    // before the server has read the command from the pipe buffer.
+    sock.waitForReadyRead(200);
     sock.disconnectFromServer();
     return true;
 }

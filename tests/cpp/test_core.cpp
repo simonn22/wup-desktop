@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 simonn22
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -370,13 +371,19 @@ void test_ctrl_ipc_fragmented() {
     CHECK(st.rumble_strength == 42);
     CHECK(st.abxy_letters);
 
-    // Also test static helper with single command without trailing newline
-    CHECK(wup::CtrlIpcServer::send_command("backlight 6", ep));
-    for (int i = 0; i < 30; ++i) {
+    // Also test static helper from a separate thread (like a real --ctrl-send process)
+    std::atomic<bool> send_ok{false};
+    std::atomic<bool> send_done{false};
+    std::thread sender([&]() {
+        send_ok.store(wup::CtrlIpcServer::send_command("backlight 6", ep));
+        send_done.store(true);
+    });
+    for (int i = 0; i < 60 && (!send_done.load() || st.req_backlight != 6); ++i) {
         QCoreApplication::processEvents();
-        if (st.req_backlight == 6) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    sender.join();
+    CHECK(send_ok.load());
     CHECK(st.req_backlight == 6);
     srv.stop();
 }
