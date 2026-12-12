@@ -19,7 +19,12 @@ inline constexpr float kAccelToG = 1.0f / 8200.0f;
 inline constexpr float kDefaultGyroToDps = 1.0f / 131.0f;
 
 inline void apply_deadzone(float& x, float& y, float dz) noexcept {
-    if (dz <= 0.0f) return;
+    dz = std::clamp(dz, 0.0f, 0.95f);
+    if (dz <= 0.0f) {
+        x = std::clamp(x, -1.0f, 1.0f);
+        y = std::clamp(y, -1.0f, 1.0f);
+        return;
+    }
     const float mag2 = x * x + y * y;
     if (mag2 <= dz * dz) {
         x = 0.0f;

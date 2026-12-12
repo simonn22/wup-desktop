@@ -12,6 +12,7 @@
 #include <thread>
 
 #include <arpa/inet.h>
+#include <cerrno>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sys/socket.h>
@@ -524,9 +525,18 @@ void LinuxVirtualMonitor::destroy() {
     if (destroyed) return;
     destroyed = true;
     if (backend == "krfb" && pid > 0) {
-        ::kill(static_cast<pid_t>(pid), SIGTERM);
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        ::kill(static_cast<pid_t>(pid), SIGKILL);
+        const auto kpid = static_cast<pid_t>(pid);
+        if (::kill(kpid, SIGTERM) == 0) {
+            bool alive = true;
+            for (int i = 0; i < 15; ++i) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                if (::kill(kpid, 0) != 0 && errno == ESRCH) {
+                    alive = false;
+                    break;
+                }
+            }
+            if (alive) ::kill(kpid, SIGKILL);
+        }
     } else if (backend == "sway" && !output_name.empty() && has_exe("swaymsg")) {
         run_cmd({"swaymsg", "output", output_name, "unplug"});
     } else if (backend == "hyprland" && !output_name.empty() && has_exe("hyprctl")) {
@@ -536,9 +546,9 @@ void LinuxVirtualMonitor::destroy() {
 
 std::unique_ptr<LinuxVirtualMonitor> create_linux_native_virtual_monitor(
     const LinuxEnvInfo& env, int width, int height, std::string& error) {
+    auto de = create_linux_desktop_env();
     auto list_names = [&]() {
         std::set<std::string> names;
-        auto de = create_linux_desktop_env();
         for (const auto& o : de->list_outputs()) names.insert(o.name);
         return names;
     };
@@ -570,6 +580,11 @@ std::unique_ptr<LinuxVirtualMonitor> create_linux_native_virtual_monitor(
 
         for (int i = 0; i < 16; ++i) {
             std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            if (::kill(static_cast<pid_t>(pid), 0) != 0 && errno == ESRCH) {
+                vm->destroyed = true;
+                error = "krfb-virtualmonitor termino inesperadamente al crear el monitor virtual.";
+                return nullptr;
+            }
             const auto now_names = list_names();
             for (const auto& n : now_names) {
                 if (!before.count(n)) {

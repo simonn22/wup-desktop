@@ -156,7 +156,11 @@ void MotionWizardDialog::start_wizard() {
         auto motion = capture_motion_sweep(dsu, 12.0, is_cancelled, [&](double f) {
             emit_step(move_msg, static_cast<int>(f * 100.0));
         });
-        if (is_cancelled() || !motion) return;
+        if (is_cancelled()) return;
+        if (!motion) {
+            emit_done(false, i18n::tr("No se pudieron capturar suficientes datos de movimiento."), {});
+            return;
+        }
 
         std::string notes;
         const MotionResult res = analyse_motion(means, *motion, cur, fix_g, [&](const std::string& s) {
@@ -168,8 +172,8 @@ void MotionWizardDialog::start_wizard() {
             return;
         }
 
-        const QString summary = QString(
-            "OK\nGyro: %1 (flip: %2) · Scale: %3\nAccel: %4 (flip: %5)\nErr: %6 g")
+        const QString summary = i18n::tr(
+            "Listo\nGiroscopio: %1 (invertir: %2) · Escala: %3\nAcelerómetro: %4 (invertir: %5)\nError: %6 g")
             .arg(QString::fromStdString(res.axis_map))
             .arg(res.gyro_flip.empty() ? "—" : QString::fromStdString(res.gyro_flip))
             .arg(res.gyro_scale, 0, 'f', 1)

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 simonn22
 #include <atomic>
+#include <charconv>
+#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +12,19 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef WINVER
+#    define WINVER 0x0A00
+#  endif
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0A00
+#  endif
+#  include <windows.h>
+#endif
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QLockFile>
@@ -18,6 +33,7 @@
 
 #ifdef WUP_HAS_GUI
 #  include <QApplication>
+#  include <QMessageBox>
 #  include "gui/main_window.h"
 #endif
 
@@ -33,6 +49,40 @@ std::atomic<bool> g_sig_stop{false};
 
 void handle_signal(int) {
     g_sig_stop.store(true);
+}
+
+bool parse_int_arg(const std::string& s, int& out) noexcept {
+    if (s.empty()) return false;
+    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+    return ec == std::errc() && ptr == s.data() + s.size();
+}
+
+bool parse_double_arg(const std::string& s, double& out) noexcept {
+    if (s.empty()) return false;
+    auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
+    return ec == std::errc() && ptr == s.data() + s.size() && std::isfinite(out);
+}
+
+bool parse_u64_arg(const std::string& s, uint64_t& out) noexcept {
+    if (s.empty()) return false;
+    int base = 10;
+    size_t off = 0;
+    if (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        base = 16;
+        off = 2;
+    }
+    auto [ptr, ec] = std::from_chars(s.data() + off, s.data() + s.size(), out, base);
+    return ec == std::errc() && ptr == s.data() + s.size();
+}
+
+std::unique_ptr<QLockFile> acquire_instance_lock() {
+    const QString lock_dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    auto lock = std::make_unique<QLockFile>((lock_dir.isEmpty() ? QDir::tempPath() : lock_dir) + "/wup-desktop.lock");
+    lock->setStaleLockTime(0);
+    if (!lock->tryLock(100)) {
+        return nullptr;
+    }
+    return lock;
 }
 
 void print_help() {
@@ -54,6 +104,7 @@ void print_help() {
         "Opciones de sesion:\n"
         "  --profile NOMBRE          Cargar preset (cemu, steam, second_screen) o perfil guardado\n"
         "  --output NOMBRE           Monitor preferido\n"
+        "  --window-id ID            ID/HWND de ventana concreta para --window (decimal o 0xHEX)\n"
         "  --touch-output NOMBRE     Monitor donde asignar el tactil\n"
         "  --image RUTA              Imagen fija para --gamepad-only (PNG/JPG/BMP/RGBA)\n"
         "  --screen-off              Apagar retroiluminacion en --gamepad-only\n"
@@ -174,6 +225,7 @@ int main(int argc, char** argv) {
     std::string profile_name;
     std::string preferred_output;
     std::string target_ip;
+    uint64_t window_handle = 0;
 
     // Collect CLI overrides to apply on top of Config::load()
     struct CliOverrides {
@@ -201,6 +253,25 @@ int main(int argc, char** argv) {
             return true;
         };
 
+        auto next_int = [&](int& dst) -> bool {
+            std::string v;
+            if (!next_val(v)) return false;
+            if (!parse_int_arg(v, dst)) {
+                std::fprintf(stderr, "Valor entero invalido para %s: %s\n", arg.c_str(), v.c_str());
+                return false;
+            }
+            return true;
+        };
+        auto next_double = [&](double& dst) -> bool {
+            std::string v;
+            if (!next_val(v)) return false;
+            if (!parse_double_arg(v, dst)) {
+                std::fprintf(stderr, "Valor numerico invalido para %s: %s\n", arg.c_str(), v.c_str());
+                return false;
+            }
+            return true;
+        };
+
         if (arg == "-h" || arg == "--help") { print_help(); return 0; }
         else if (arg == "--gui") { want_gui = true; }
         else if (arg == "--cli") { want_gui = false; force_cli = true; }
@@ -211,10 +282,18 @@ int main(int argc, char** argv) {
         else if (arg == "--apply") { motion_apply = true; }
         else if (arg == "--save-default") { motion_save_def = true; }
         else if (arg == "--fix-gyro") { motion_fix_gyro = true; }
-        else if (arg == "--seconds") { std::string v; if (!next_val(v)) return 2; motion_seconds = std::stod(v); }
+        else if (arg == "--seconds") { if (!next_double(motion_seconds)) return 2; }
         else if (arg == "--ctrl-send") { want_gui = false; if (!next_val(ctrl_send)) return 2; }
         else if (arg == "--profile") { if (!next_val(profile_name)) return 2; }
         else if (arg == "--output") { if (!next_val(preferred_output)) return 2; }
+        else if (arg == "--window-id") {
+            std::string v;
+            if (!next_val(v)) return 2;
+            if (!parse_u64_arg(v, window_handle)) {
+                std::fprintf(stderr, "ID de ventana invalido: %s\n", v.c_str());
+                return 2;
+            }
+        }
         else if (arg == "--ip") { if (!next_val(target_ip)) return 2; }
         else if (arg == "--virtual") { want_gui = false; ov.mode = "virtual"; ov.has_mode = true; }
         else if (arg == "--virtual-native") { want_gui = false; ov.mode = "native"; ov.has_mode = true; }
@@ -222,9 +301,9 @@ int main(int argc, char** argv) {
         else if (arg == "--gamepad-only" || arg == "--no-video") { want_gui = false; ov.mode = "gamepad"; ov.has_mode = true; }
         else if (arg == "--no-remember") { ov.remember_source = false; }
         else if (arg == "--hw-scale") { ov.hw_scale = true; }
-        else if (arg == "--video-kbps") { std::string v; if (!next_val(v)) return 2; ov.video_kbps = std::stoi(v); }
-        else if (arg == "--video-crf") { std::string v; if (!next_val(v)) return 2; ov.video_crf = std::stoi(v); }
-        else if (arg == "--input-hz") { std::string v; if (!next_val(v)) return 2; ov.input_hz = std::stoi(v); }
+        else if (arg == "--video-kbps") { int v = 0; if (!next_int(v)) return 2; ov.video_kbps = v; }
+        else if (arg == "--video-crf") { int v = 0; if (!next_int(v)) return 2; ov.video_crf = v; }
+        else if (arg == "--input-hz") { int v = 0; if (!next_int(v)) return 2; ov.input_hz = v; }
         else if (arg == "--no-input") { ov.input = false; }
         else if (arg == "--no-touch") { ov.touch = false; }
         else if (arg == "--screen-off") { ov.screen_off = true; }
@@ -237,11 +316,11 @@ int main(int argc, char** argv) {
         else if (arg == "--audio-sink-default") { ov.audio = true; ov.audio_sink = true; ov.audio_sink_default = true; }
         else if (arg == "--audio-device") { std::string v; if (!next_val(v)) return 2; ov.audio = true; ov.audio_device = v; }
         else if (arg == "--rumble-test") { ov.rumble_test = true; }
-        else if (arg == "--rumble-strength") { std::string v; if (!next_val(v)) return 2; ov.rumble_strength = std::stoi(v); }
+        else if (arg == "--rumble-strength") { int v = 0; if (!next_int(v)) return 2; ov.rumble_strength = v; }
         else if (arg == "--image") { std::string v; if (!next_val(v)) return 2; ov.image = v; }
-        else if (arg == "--gyro-scale") { std::string v; if (!next_val(v)) return 2; ov.gyro_scale = std::stod(v); }
-        else if (arg == "--gyro-deadzone") { std::string v; if (!next_val(v)) return 2; ov.gyro_deadzone = std::stod(v); }
-        else if (arg == "--stick-deadzone") { std::string v; if (!next_val(v)) return 2; ov.stick_deadzone = std::stod(v); }
+        else if (arg == "--gyro-scale") { double v = 0; if (!next_double(v)) return 2; ov.gyro_scale = v; }
+        else if (arg == "--gyro-deadzone") { double v = 0; if (!next_double(v)) return 2; ov.gyro_deadzone = v; }
+        else if (arg == "--stick-deadzone") { double v = 0; if (!next_double(v)) return 2; ov.stick_deadzone = v; }
         else if (arg == "--axis-map") { std::string v; if (!next_val(v)) return 2; ov.axis_map = v; }
         else if (arg == "--accel-map") { std::string v; if (!next_val(v)) return 2; ov.accel_map = v; }
         else if (arg == "--gyro-flip") { std::string v; if (!next_val(v)) return 2; ov.gyro_flip = v; }
@@ -263,9 +342,23 @@ int main(int argc, char** argv) {
 
 #ifdef WUP_HAS_GUI
     if (want_gui && !force_cli) {
+#ifdef _WIN32
+        // Hide the standalone console window when launched from Explorer / Start Menu,
+        // while keeping console output attached when invoked from cmd.exe / PowerShell.
+        DWORD con_pid = 0;
+        if (GetConsoleProcessList(&con_pid, 1) == 1) {
+            FreeConsole();
+        }
+#endif
         QApplication app(argc, argv);
         app.setApplicationName("WUP Desktop");
         app.setOrganizationName("wup-desktop");
+        auto lock = acquire_instance_lock();
+        if (!lock) {
+            QMessageBox::warning(nullptr, "WUP Desktop",
+                                 "Ya hay una instancia de WUP Desktop en marcha.");
+            return 1;
+        }
         wup::MainWindow win;
         win.show();
         return app.exec();
@@ -273,6 +366,18 @@ int main(int argc, char** argv) {
 #else
     (void)want_gui;
     (void)force_cli;
+#endif
+
+#ifdef _WIN32
+    // Ensure CLI mode uses physical display coordinates for Windows Touch Injection.
+    // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (HANDLE)-4.
+    if (HMODULE u32 = GetModuleHandleW(L"user32.dll")) {
+        using SetDpiFn = BOOL(WINAPI*)(void*);
+        void* raw = reinterpret_cast<void*>(GetProcAddress(u32, "SetProcessDpiAwarenessContext"));
+        if (auto fn = reinterpret_cast<SetDpiFn>(raw)) {
+            fn(reinterpret_cast<void*>(static_cast<intptr_t>(-4)));
+        }
+    }
 #endif
 
     QCoreApplication app(argc, argv);
@@ -345,16 +450,17 @@ int main(int argc, char** argv) {
     }
 
     // Single-instance lock
-    const QString lock_dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-    QLockFile lock((lock_dir.isEmpty() ? QDir::tempPath() : lock_dir) + "/wup-desktop.lock");
-    lock.setStaleLockTime(0);
-    if (!lock.tryLock(100)) {
+    auto lock = acquire_instance_lock();
+    if (!lock) {
         std::fprintf(stderr, "Ya hay una instancia de wup-desktop en marcha.\n");
         return 1;
     }
 
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
+
+    // Configure encoder environment variables before spawning capture/session threads.
+    wup::StreamSession::configure_encoder_env(cfg);
 
     wup::StreamSession session(wup::create_virtual_input());
     wup::CtrlIpcServer ctrl_ipc;
@@ -365,15 +471,71 @@ int main(int argc, char** argv) {
     std::unique_ptr<wup::IVideoCapture> video_cap;
     std::unique_ptr<wup::IAudioCapture> audio_cap;
     std::string target_touch_output = cfg.touch_output;
+    std::string touch_dev_id;
+    bool touch_mapped = false;
+    int touch_map_attempts = 0;
+    const bool touch_enabled = (cfg.input && cfg.touch && cfg.mode != "window" && cfg.mode != "gamepad");
+    QTimer touch_map_timer;
+    touch_map_timer.setInterval(250);
+
+    auto try_map_touch = [&]() {
+        if (!touch_enabled || touch_mapped) {
+            touch_map_timer.stop();
+            return;
+        }
+        if (target_touch_output.empty() && video_cap) {
+            target_touch_output = video_cap->captured_output_name();
+        }
+        ++touch_map_attempts;
+        constexpr int kMaxAttempts = 40;
+        if (target_touch_output.empty()) {
+            if (touch_map_attempts >= kMaxAttempts) {
+                touch_map_timer.stop();
+                std::fprintf(stderr, "%s\n", desktop->manual_touch_hint().c_str());
+            }
+            return;
+        }
+        std::string msg;
+        if (desktop->map_touch_to_output(target_touch_output, touch_dev_id, msg)) {
+            touch_mapped = true;
+            touch_map_timer.stop();
+            std::fprintf(stderr, "%s\n", msg.c_str());
+            return;
+        }
+        if (touch_map_attempts >= kMaxAttempts) {
+            touch_map_timer.stop();
+            std::fprintf(stderr, "No pude asignar el tactil a %s (%s).\n%s\n",
+                         target_touch_output.c_str(), msg.c_str(), desktop->manual_touch_hint().c_str());
+        }
+    };
+    QObject::connect(&touch_map_timer, &QTimer::timeout, &app, [&]() { try_map_touch(); });
 
     if (cfg.mode != "gamepad") {
         video_cap = wup::create_video_capture();
         wup::VideoCaptureConfig vcfg;
         vcfg.mode = cfg.mode;
-        vcfg.output_name = preferred_output;
+        vcfg.output_name = preferred_output.empty() ? cfg.capture_output : preferred_output;
+        vcfg.window_handle = window_handle;
         vcfg.remember_source = cfg.remember_source;
         vcfg.hw_scale = cfg.hw_scale;
         vcfg.virtual_native = (cfg.mode == "native");
+        vcfg.on_ended = [](const std::string& reason) {
+            if (!reason.empty()) std::fprintf(stderr, "Captura de video detenida: %s\n", reason.c_str());
+            g_sig_stop.store(true);
+        };
+        vcfg.on_output_rect = [&](const std::string& out_name, int x, int y, int w, int h) {
+            if (cfg.touch_output.empty() && !out_name.empty()) {
+                if (w > 0 && h > 0) session.set_touch_target_rect(x, y, w, h);
+                QMetaObject::invokeMethod(&app, [&, out_name]() {
+                    if (target_touch_output.empty()) {
+                        target_touch_output = out_name;
+                        if (touch_enabled && !touch_mapped && !touch_dev_id.empty()) {
+                            try_map_touch();
+                        }
+                    }
+                }, Qt::QueuedConnection);
+            }
+        };
         if (!video_cap->start(
                 vcfg,
                 [&](const uint8_t* px, wup::PixelFormat fmt, int sw, int sh) {
@@ -447,15 +609,14 @@ int main(int argc, char** argv) {
         std::fflush(stdout);
     };
     scb.on_touch_ready = [&](const std::string& dev_id) {
-        if (!target_touch_output.empty() && cfg.touch && cfg.mode != "window" && cfg.mode != "gamepad") {
-            std::string msg;
-            if (desktop->map_touch_to_output(target_touch_output, dev_id, msg)) {
-                std::fprintf(stderr, "%s\n", msg.c_str());
-            } else {
-                std::fprintf(stderr, "No pude asignar el tactil a %s (%s).\n%s\n",
-                             target_touch_output.c_str(), msg.c_str(), desktop->manual_touch_hint().c_str());
-            }
-        }
+        QMetaObject::invokeMethod(&app, [&, dev_id]() {
+            if (!touch_enabled) return;
+            touch_dev_id = dev_id;
+            touch_mapped = false;
+            touch_map_attempts = 0;
+            try_map_touch();
+            if (!touch_mapped) touch_map_timer.start();
+        }, Qt::QueuedConnection);
     };
 
     session.start(sopts, std::move(scb));
@@ -469,10 +630,12 @@ int main(int argc, char** argv) {
     poll.start(100);
     app.exec();
 
-    session.stop();
+    // Stop capture producers BEFORE stopping/destroying StreamSession.
+    touch_map_timer.stop();
+    ctrl_ipc.stop();
     if (audio_cap) audio_cap->stop();
     if (video_cap) video_cap->stop();
+    session.stop();
     desktop->unmap_touch();
-    ctrl_ipc.stop();
     return session.exit_code();
 }

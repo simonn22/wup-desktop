@@ -12,11 +12,13 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QInputDialog>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPixmap>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QVBoxLayout>
 
 #include "gui/i18n.h"
@@ -101,14 +103,30 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     tabs_->setCornerWidget(lang_box_, Qt::TopRightCorner);
     setCentralWidget(tabs_);
 
+    save_timer_ = new QTimer(this);
+    save_timer_->setSingleShot(true);
+    save_timer_->setInterval(250);
+    connect(save_timer_, &QTimer::timeout, this, [this]() { cfg_.save(); });
+
+    touch_map_timer_ = new QTimer(this);
+    touch_map_timer_->setInterval(250);
+    connect(touch_map_timer_, &QTimer::timeout, this, &MainWindow::try_map_touch_step);
+
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+        update_telemetry_active();
+    });
+
     load_ui_from_cfg();
     refresh_outputs();
+    refresh_windows();
     refresh_audio_sources();
     setup_tray();
 }
 
 MainWindow::~MainWindow() {
+    flush_pending_save();
     stop_session();
+    if (doctor_thread_.joinable()) doctor_thread_.join();
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
@@ -117,8 +135,26 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         event->ignore();
         return;
     }
+    quitting_ = true;
+    flush_pending_save();
+    if (starting_) {
+        // Portal dialog is running inside a nested event loop; stop once it returns.
+        event->ignore();
+        hide();
+        return;
+    }
     stop_session();
     event->accept();
+}
+
+void MainWindow::showEvent(QShowEvent* event) {
+    QMainWindow::showEvent(event);
+    update_telemetry_active();
+}
+
+void MainWindow::hideEvent(QHideEvent* event) {
+    QMainWindow::hideEvent(event);
+    update_telemetry_active();
 }
 
 QWidget* MainWindow::build_home_tab() {
@@ -141,10 +177,13 @@ QWidget* MainWindow::build_home_tab() {
 
     stop_btn_ = new QPushButton(i18n::tr("Detener"));
     stop_btn_->setEnabled(false);
-    connect(stop_btn_, &QPushButton::clicked, this, &MainWindow::stop_session);
+    connect(stop_btn_, &QPushButton::clicked, this, [this]() { stop_session(); });
 
     doctor_btn_ = new QPushButton(i18n::tr("Comprobar sistema"));
     connect(doctor_btn_, &QPushButton::clicked, this, &MainWindow::run_doctor);
+
+    cleanup_btn_ = new QPushButton(i18n::tr("Limpiar restos"));
+    connect(cleanup_btn_, &QPushButton::clicked, this, &MainWindow::run_cleanup);
 
     status_lbl_ = new QLabel(i18n::tr("Detenido"));
     status_lbl_->setObjectName("statusLabel");
@@ -153,6 +192,7 @@ QWidget* MainWindow::build_home_tab() {
     row1->addWidget(start_btn_);
     row1->addWidget(stop_btn_);
     row1->addWidget(doctor_btn_);
+    row1->addWidget(cleanup_btn_);
     row1->addSpacing(12);
     row1->addWidget(status_lbl_, 1);
     row1->addWidget(batt_lbl_);
@@ -163,6 +203,9 @@ QWidget* MainWindow::build_home_tab() {
     row2->addWidget(new QLabel(i18n::tr("Perfil:")));
     profile_box_ = new QComboBox();
     profile_box_->setMinimumWidth(200);
+    connect(profile_box_, &QComboBox::currentIndexChanged, this, [this](int) {
+        update_profile_delete_enabled();
+    });
     row2->addWidget(profile_box_, 1);
 
     auto* load_prof_btn = new QPushButton(i18n::tr("Cargar"));
@@ -175,7 +218,7 @@ QWidget* MainWindow::build_home_tab() {
             cfg_.save();
             load_ui_from_cfg();
             apply_live_if_running();
-            append_log("Perfil cargado: " + profile_box_->currentText());
+            append_log(i18n::tr("Perfil cargado: %1").arg(profile_box_->currentText()));
         }
     });
     auto* save_prof_btn = new QPushButton(i18n::tr("Guardar como…"));
@@ -190,13 +233,17 @@ QWidget* MainWindow::build_home_tab() {
         if (!slug.empty()) {
             rebuild_profile_combo();
             rebuild_tray_profiles();
-            append_log("Perfil guardado: " + QString::fromStdString(slug));
+            append_log(i18n::tr("Perfil guardado: %1").arg(QString::fromStdString(slug)));
         }
     });
-    auto* del_prof_btn = new QPushButton(i18n::tr("Borrar"));
-    connect(del_prof_btn, &QPushButton::clicked, this, [this]() {
+    del_prof_btn_ = new QPushButton(i18n::tr("Borrar"));
+    connect(del_prof_btn_, &QPushButton::clicked, this, [this]() {
         const QString id = profile_box_->currentData().toString();
         if (id.isEmpty()) return;
+        const auto ans = QMessageBox::question(
+            this, i18n::tr("Borrar perfil"),
+            i18n::tr("¿Seguro que quieres borrar el perfil «%1»?").arg(id));
+        if (ans != QMessageBox::Yes) return;
         if (delete_profile(id.toStdString())) {
             rebuild_profile_combo();
             rebuild_tray_profiles();
@@ -204,7 +251,7 @@ QWidget* MainWindow::build_home_tab() {
     });
     row2->addWidget(load_prof_btn);
     row2->addWidget(save_prof_btn);
-    row2->addWidget(del_prof_btn);
+    row2->addWidget(del_prof_btn_);
 
     row2->addSpacing(12);
     row2->addWidget(new QLabel(i18n::tr("Brillo:")));
@@ -261,6 +308,32 @@ QWidget* MainWindow::build_home_tab() {
     if (caps_.supports_native_virtual) sec_mode->body_layout()->addWidget(mode_native_);
     else mode_native_->hide();
     sec_mode->body_layout()->addWidget(mode_gamepad_);
+
+    // Dedicated capture monitor selector (X11 / Windows; on Wayland the portal picks the monitor)
+    capture_out_row_ = new QWidget();
+    auto* cout_lay = new QHBoxLayout(capture_out_row_);
+    cout_lay->setContentsMargins(0, 0, 0, 0);
+    cout_lay->addWidget(new QLabel(i18n::tr("Monitor a capturar:")));
+    capture_out_box_ = new QComboBox();
+    auto* cref = new QPushButton(i18n::tr("Actualizar"));
+    connect(cref, &QPushButton::clicked, this, &MainWindow::refresh_outputs);
+    cout_lay->addWidget(capture_out_box_, 1);
+    cout_lay->addWidget(cref);
+    sec_mode->body_layout()->addWidget(capture_out_row_);
+    if (caps_.supports_remember_source) capture_out_row_->hide();
+
+    // Dedicated window selector (Windows; on Wayland/X11 the portal or picker picks the window)
+    window_row_ = new QWidget();
+    auto* wrow_lay = new QHBoxLayout(window_row_);
+    wrow_lay->setContentsMargins(0, 0, 0, 0);
+    wrow_lay->addWidget(new QLabel(i18n::tr("Ventana a capturar:")));
+    window_box_ = new QComboBox();
+    auto* wref = new QPushButton(i18n::tr("Actualizar"));
+    connect(wref, &QPushButton::clicked, this, &MainWindow::refresh_windows);
+    wrow_lay->addWidget(window_box_, 1);
+    wrow_lay->addWidget(wref);
+    sec_mode->body_layout()->addWidget(window_row_);
+    if (caps_.os_name != "Windows") window_row_->hide();
 
     auto* img_row = new QHBoxLayout();
     img_row->addWidget(new QLabel(i18n::tr("Imagen para «solo mando»:")));
@@ -402,12 +475,12 @@ QWidget* MainWindow::build_home_tab() {
     scroll->setWidget(content);
     lay->addWidget(scroll, 1);
 
-    // Connect live config changes
+    // Connect live config changes (debounced disk write)
     auto on_change = [this]() {
         if (loading_ui_) return;
         sync_cfg_from_ui();
         update_ui_enabled_states();
-        cfg_.save();
+        schedule_save();
         apply_live_if_running();
     };
     for (auto* rb : {mode_monitor_, mode_window_, mode_virtual_, mode_native_, mode_gamepad_})
@@ -423,6 +496,7 @@ QWidget* MainWindow::build_home_tab() {
     connect(abxy_box_, &QComboBox::currentIndexChanged, this, [on_change](int) { on_change(); });
     connect(hz_box_, &QComboBox::currentIndexChanged, this, [on_change](int) { on_change(); });
     connect(desk_key_box_, &QComboBox::currentIndexChanged, this, [on_change](int) { on_change(); });
+    connect(capture_out_box_, &QComboBox::currentIndexChanged, this, [on_change](int) { on_change(); });
     connect(touch_out_box_, &QComboBox::currentIndexChanged, this, [on_change](int) { on_change(); });
     connect(audio_dev_box_, &QComboBox::currentIndexChanged, this, [on_change](int) { on_change(); });
 
@@ -486,7 +560,7 @@ QWidget* MainWindow::build_gyro_tab() {
     auto* g = new QGridLayout();
     static constexpr const char* kAxes[3] = {"X", "Y", "Z"};
     for (size_t i = 0; i < 3; ++i) {
-        g->addWidget(new QLabel(QString("Eje %1").arg(kAxes[i])), static_cast<int>(i), 0);
+        g->addWidget(new QLabel(i18n::tr("Eje %1").arg(kAxes[i])), static_cast<int>(i), 0);
         deg_lbl_[i] = new QLabel("0.0 °");
         raw_lbl_[i] = new QLabel("0");
         g->addWidget(deg_lbl_[i], static_cast<int>(i), 1);
@@ -510,7 +584,7 @@ QWidget* MainWindow::build_gyro_tab() {
         }
         gyro_scale_spin_->setValue(std::clamp(*sc, 10.0, 2000.0));
         const char ax = "XYZ"[gyro_meter_.dominant_axis()];
-        gyro_result_lbl_->setText(QString("Scale: %1 (%2)").arg(*sc, 0, 'f', 1).arg(ax));
+        gyro_result_lbl_->setText(i18n::tr("Escala: %1 (%2)").arg(*sc, 0, 'f', 1).arg(ax));
     });
     g->addWidget(new QLabel(i18n::tr("Giro real que hiciste:")), 3, 0);
     g->addWidget(real_deg_spin_, 3, 1);
@@ -640,7 +714,7 @@ void MainWindow::setup_tray() {
     connect(act_start_, &QAction::triggered, this, [this]() { start_session(false); });
     act_stop_ = tray_menu_->addAction(i18n::tr("Detener"));
     act_stop_->setEnabled(false);
-    connect(act_stop_, &QAction::triggered, this, &MainWindow::stop_session);
+    connect(act_stop_, &QAction::triggered, this, [this]() { stop_session(); });
 
     tray_profiles_menu_ = tray_menu_->addMenu(i18n::tr("Perfiles"));
     rebuild_tray_profiles();
@@ -692,6 +766,20 @@ void MainWindow::rebuild_profile_combo() {
     for (const auto& name : list_profiles()) {
         profile_box_->addItem(QString::fromStdString(name), QString::fromStdString(name));
     }
+    update_profile_delete_enabled();
+}
+
+void MainWindow::update_profile_delete_enabled() {
+    if (!del_prof_btn_ || !profile_box_) return;
+    const std::string id = profile_box_->currentData().toString().toStdString();
+    bool is_user_profile = !id.empty();
+    for (const auto& p : Config::builtin_presets()) {
+        if (p.id == id) {
+            is_user_profile = false;
+            break;
+        }
+    }
+    del_prof_btn_->setEnabled(is_user_profile);
 }
 
 void MainWindow::rebuild_tray_profiles() {
@@ -756,6 +844,18 @@ void MainWindow::load_ui_from_cfg() {
     rumble_test_chk_->setChecked(cfg_.rumble_test);
     reconnect_chk_->setChecked(cfg_.reconnect);
     tray_chk_->setChecked(cfg_.minimize_to_tray);
+    if (capture_out_box_) {
+        const int idx = capture_out_box_->findData(QString::fromStdString(cfg_.capture_output));
+        capture_out_box_->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (touch_out_box_) {
+        const int idx = touch_out_box_->findData(QString::fromStdString(cfg_.touch_output));
+        touch_out_box_->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    if (audio_dev_box_) {
+        const int idx = audio_dev_box_->findData(QString::fromStdString(cfg_.audio_device));
+        audio_dev_box_->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
 
     // Gyro tab
     gyro_scale_spin_->setValue(std::clamp(cfg_.gyro_scale, 10.0, 2000.0));
@@ -797,6 +897,7 @@ void MainWindow::sync_cfg_from_ui() {
 
     cfg_.input = input_chk_->isChecked();
     cfg_.touch = touch_chk_->isChecked();
+    cfg_.capture_output = capture_out_box_ ? capture_out_box_->currentData().toString().toStdString() : "";
     cfg_.touch_output = touch_out_box_->currentData().toString().toStdString();
     cfg_.desktop_controls = desk_ctrl_chk_->isChecked();
     cfg_.desktop_key = desk_key_box_->currentData().toString().toStdString();
@@ -809,17 +910,45 @@ void MainWindow::sync_cfg_from_ui() {
     cfg_.minimize_to_tray = tray_chk_->isChecked();
 }
 
+void MainWindow::schedule_save() {
+    if (save_timer_) save_timer_->start();
+}
+
+void MainWindow::flush_pending_save() {
+    if (save_timer_ && save_timer_->isActive()) {
+        save_timer_->stop();
+        cfg_.save();
+    }
+}
+
 void MainWindow::update_ui_enabled_states() {
     const bool gp_only = mode_gamepad_->isChecked();
+    const bool mon_mode = mode_monitor_->isChecked();
+    const bool win_mode = mode_window_->isChecked();
+    if (capture_out_row_ && !caps_.supports_remember_source) {
+        capture_out_row_->setVisible(mon_mode);
+    }
+    if (window_row_ && caps_.os_name == "Windows") {
+        window_row_->setVisible(win_mode);
+    }
     image_edit_->setEnabled(gp_only);
     screen_off_chk_->setEnabled(gp_only);
     audio_sink_chk_->setEnabled(audio_chk_->isChecked());
     audio_sink_def_chk_->setEnabled(audio_chk_->isChecked() && audio_sink_chk_->isChecked());
     audio_dev_box_->setEnabled(audio_chk_->isChecked() && !audio_sink_chk_->isChecked());
-    touch_chk_->setEnabled(input_chk_->isChecked() && !gp_only && !mode_window_->isChecked());
+    touch_chk_->setEnabled(input_chk_->isChecked() && !gp_only && !win_mode);
     touch_out_box_->setEnabled(touch_chk_->isEnabled() && touch_chk_->isChecked());
     desk_ctrl_chk_->setEnabled(input_chk_->isChecked());
     desk_key_box_->setEnabled(input_chk_->isChecked() && desk_ctrl_chk_->isChecked());
+}
+
+void MainWindow::update_telemetry_active() {
+    const bool want = isVisible() && tabs_ && (tabs_->currentIndex() > 0);
+    if (want == telemetry_active_) return;
+    telemetry_active_ = want;
+    if (session_ && session_->is_running()) {
+        session_->apply_control_commands(want ? "telemetry 1" : "telemetry 0");
+    }
 }
 
 void MainWindow::refresh_audio_sources() {
@@ -836,21 +965,50 @@ void MainWindow::refresh_audio_sources() {
 }
 
 void MainWindow::refresh_outputs() {
-    const std::string prev = cfg_.touch_output;
+    const std::string prev_touch = cfg_.touch_output;
+    const std::string prev_cap = cfg_.capture_output;
+    const auto outs = desktop_->list_outputs();
     loading_ui_ = true;
     touch_out_box_->clear();
     touch_out_box_->addItem(i18n::tr("(Automático)"), "");
-    for (const auto& o : desktop_->list_outputs()) {
+    if (capture_out_box_) {
+        capture_out_box_->clear();
+        capture_out_box_->addItem(i18n::tr("(Monitor principal / portal)"), "");
+    }
+    for (const auto& o : outs) {
         const QString lbl = QString("%1 (%2×%3)").arg(QString::fromStdString(o.name)).arg(o.width).arg(o.height);
         touch_out_box_->addItem(lbl, QString::fromStdString(o.name));
+        if (capture_out_box_) {
+            capture_out_box_->addItem(lbl, QString::fromStdString(o.name));
+        }
     }
-    const int idx = touch_out_box_->findData(QString::fromStdString(prev));
-    touch_out_box_->setCurrentIndex(idx >= 0 ? idx : 0);
+    const int tidx = touch_out_box_->findData(QString::fromStdString(prev_touch));
+    touch_out_box_->setCurrentIndex(tidx >= 0 ? tidx : 0);
+    if (capture_out_box_) {
+        const int cidx = capture_out_box_->findData(QString::fromStdString(prev_cap));
+        capture_out_box_->setCurrentIndex(cidx >= 0 ? cidx : 0);
+    }
+    loading_ui_ = false;
+}
+
+void MainWindow::refresh_windows() {
+    if (!window_box_ || caps_.os_name != "Windows") return;
+    const qulonglong prev = window_box_->currentData().toULongLong();
+    loading_ui_ = true;
+    window_box_->clear();
+    window_box_->addItem(i18n::tr("(Ventana activa / elegir)"), QVariant::fromValue<qulonglong>(0));
+    for (const auto& w : desktop_->list_windows()) {
+        if (w.title == "WUP Desktop") continue;
+        window_box_->addItem(QString::fromStdString(w.title), QVariant::fromValue<qulonglong>(w.handle));
+    }
+    const int idx = window_box_->findData(QVariant::fromValue<qulonglong>(prev));
+    window_box_->setCurrentIndex(idx >= 0 ? idx : 0);
     loading_ui_ = false;
 }
 
 void MainWindow::start_session(bool force_gamepad) {
-    if (session_ && session_->is_running()) return;
+    if (starting_ || (session_ && session_->is_running())) return;
+    flush_pending_save();
     sync_cfg_from_ui();
     cfg_.save();
 
@@ -858,44 +1016,86 @@ void MainWindow::start_session(bool force_gamepad) {
     if (force_gamepad) {
         run_cfg.mode = "gamepad";
         run_cfg.audio = false;
+        run_cfg.input = true;
     }
+
+    // Prevent re-entrancy while Wayland portal dialog runs a nested QEventLoop.
+    starting_ = true;
+    start_btn_->setEnabled(false);
+    stop_btn_->setEnabled(false);
+    if (act_start_) act_start_->setEnabled(false);
+    if (act_stop_) act_stop_->setEnabled(false);
+    status_lbl_->setText(i18n::tr("Iniciando captura…"));
+
+    // Configure encoder env vars before launching any capture/session threads.
+    StreamSession::configure_encoder_env(run_cfg);
 
     session_ = std::make_unique<StreamSession>(create_virtual_input());
     ctrl_ipc_.start(Config::default_ctrl_endpoint(), [this](const std::string& cmd) {
         if (session_) session_->apply_control_commands(cmd);
     });
 
-    std::string target_touch_out = run_cfg.touch_output;
+    target_touch_out_ = run_cfg.touch_output;
+    touch_dev_id_.clear();
+    touch_mapped_ = false;
+    touch_map_attempts_ = 0;
+    touch_session_enabled_ = (run_cfg.input && run_cfg.touch && run_cfg.mode != "window" && run_cfg.mode != "gamepad");
 
     if (run_cfg.mode != "gamepad") {
         video_cap_ = create_video_capture();
         VideoCaptureConfig vcfg;
         vcfg.mode = run_cfg.mode;
-        vcfg.output_name = run_cfg.touch_output;
+        vcfg.output_name = run_cfg.capture_output;
+        if (run_cfg.mode == "window" && window_box_) {
+            vcfg.window_handle = static_cast<uint64_t>(window_box_->currentData().toULongLong());
+        }
         vcfg.remember_source = run_cfg.remember_source;
         vcfg.hw_scale = run_cfg.hw_scale;
         vcfg.virtual_native = (run_cfg.mode == "native");
-        if (!video_cap_->start(
-                vcfg,
-                [this](const uint8_t* px, PixelFormat fmt, int sw, int sh) {
-                    if (session_) session_->push_video_frame(px, fmt, sw, sh);
-                },
-                [this](const std::string& m) {
-                    QMetaObject::invokeMethod(this, [this, m]() {
-                        append_log(QString::fromStdString(m));
-                    }, Qt::QueuedConnection);
-                })) {
-            video_cap_.reset();
-            session_.reset();
-            ctrl_ipc_.stop();
+        vcfg.on_ended = [this](const std::string& reason) {
+            QMetaObject::invokeMethod(this, [this, reason]() {
+                if (!session_) return;
+                append_log(i18n::tr("Captura de vídeo detenida: %1").arg(QString::fromStdString(reason)));
+                stop_session();
+            }, Qt::QueuedConnection);
+        };
+        vcfg.on_output_rect = [this, explicit_touch = run_cfg.touch_output](const std::string& out_name, int x, int y, int w, int h) {
+            if (explicit_touch.empty() && !out_name.empty()) {
+                if (session_ && w > 0 && h > 0) {
+                    session_->set_touch_target_rect(x, y, w, h);
+                }
+                QMetaObject::invokeMethod(this, [this, out_name]() {
+                    if (target_touch_out_.empty()) {
+                        target_touch_out_ = out_name;
+                        if (touch_session_enabled_ && !touch_mapped_ && !touch_dev_id_.empty()) {
+                            try_map_touch_step();
+                        }
+                    }
+                }, Qt::QueuedConnection);
+            }
+        };
+        const bool ok_vid = video_cap_->start(
+            vcfg,
+            [this](const uint8_t* px, PixelFormat fmt, int sw, int sh) {
+                if (session_) session_->push_video_frame(px, fmt, sw, sh);
+            },
+            [this](const std::string& m) {
+                QMetaObject::invokeMethod(this, [this, m]() {
+                    append_log(QString::fromStdString(m));
+                }, Qt::QueuedConnection);
+            });
+        if (!ok_vid || quitting_) {
+            starting_ = false;
+            stop_session();
+            if (quitting_) close();
             return;
         }
-        if (target_touch_out.empty()) {
-            target_touch_out = video_cap_->captured_output_name();
+        if (target_touch_out_.empty()) {
+            target_touch_out_ = video_cap_->captured_output_name();
         }
-        if (!target_touch_out.empty()) {
+        if (!target_touch_out_.empty()) {
             for (const auto& o : desktop_->list_outputs()) {
-                if (o.name == target_touch_out && o.width > 0 && o.height > 0) {
+                if (o.name == target_touch_out_ && o.width > 0 && o.height > 0) {
                     session_->set_touch_target_rect(o.x, o.y, o.width, o.height);
                     break;
                 }
@@ -925,10 +1125,12 @@ void MainWindow::start_session(bool force_gamepad) {
         }
     }
 
+    telemetry_active_ = isVisible() && tabs_ && (tabs_->currentIndex() > 0);
+
     SessionOptions opts;
     opts.config = run_cfg;
     opts.gamepad_only = (run_cfg.mode == "gamepad");
-    opts.telemetry = true;
+    opts.telemetry = telemetry_active_;
 
     SessionCallbacks cb;
     cb.on_log = [this](const std::string& m) {
@@ -953,29 +1155,70 @@ void MainWindow::start_session(bool force_gamepad) {
             bias_lbl_->setText(i18n::tr("Sesgo: calibrado (%1, %2, %3)").arg(bx).arg(by).arg(bz));
         }, Qt::QueuedConnection);
     };
-    cb.on_touch_ready = [this, target_touch_out, run_cfg](const std::string& dev_id) {
-        if (!target_touch_out.empty() && run_cfg.touch && run_cfg.mode != "window" && run_cfg.mode != "gamepad") {
-            std::string msg;
-            if (desktop_->map_touch_to_output(target_touch_out, dev_id, msg)) {
-                QMetaObject::invokeMethod(this, [this, msg]() {
-                    append_log(QString::fromStdString(msg));
-                }, Qt::QueuedConnection);
+    cb.on_touch_ready = [this](const std::string& dev_id) {
+        QMetaObject::invokeMethod(this, [this, dev_id]() {
+            if (!session_ || !touch_session_enabled_) return;
+            touch_dev_id_ = dev_id;
+            touch_mapped_ = false;
+            touch_map_attempts_ = 0;
+            try_map_touch_step();
+            if (!touch_mapped_ && touch_map_timer_) {
+                touch_map_timer_->start();
             }
-        }
+        }, Qt::QueuedConnection);
     };
 
-    start_btn_->setEnabled(false);
+    starting_ = false;
     stop_btn_->setEnabled(true);
-    if (act_start_) act_start_->setEnabled(false);
     if (act_stop_) act_stop_->setEnabled(true);
     session_->start(opts, std::move(cb));
 }
 
-void MainWindow::stop_session() {
-    if (session_) {
-        session_->stop();
-        session_.reset();
+void MainWindow::try_map_touch_step() {
+    if (!session_ || !touch_session_enabled_ || touch_mapped_) {
+        if (touch_map_timer_) touch_map_timer_->stop();
+        return;
     }
+    if (target_touch_out_.empty() && video_cap_) {
+        target_touch_out_ = video_cap_->captured_output_name();
+    }
+    ++touch_map_attempts_;
+    constexpr int kMaxAttempts = 40; // ~10 s at 250 ms intervals
+
+    if (target_touch_out_.empty()) {
+        if (touch_map_attempts_ >= kMaxAttempts) {
+            if (touch_map_timer_) touch_map_timer_->stop();
+            append_log(QString::fromStdString(desktop_->manual_touch_hint()));
+        }
+        return;
+    }
+
+    std::string msg;
+    if (desktop_->map_touch_to_output(target_touch_out_, touch_dev_id_, msg)) {
+        touch_mapped_ = true;
+        if (touch_map_timer_) touch_map_timer_->stop();
+        append_log(QString::fromStdString(msg));
+        return;
+    }
+
+    if (touch_map_attempts_ >= kMaxAttempts) {
+        if (touch_map_timer_) touch_map_timer_->stop();
+        append_log(QString::fromStdString(
+            "No pude asignar el tactil a " + target_touch_out_ + " (" + msg + ").\n" +
+            desktop_->manual_touch_hint()));
+    }
+}
+
+void MainWindow::stop_session(const QString& final_status) {
+    if (touch_map_timer_) touch_map_timer_->stop();
+    touch_session_enabled_ = false;
+    touch_mapped_ = false;
+    touch_map_attempts_ = 0;
+    touch_dev_id_.clear();
+    target_touch_out_.clear();
+
+    // Always stop capture producers and IPC BEFORE stopping/destroying StreamSession.
+    ctrl_ipc_.stop();
     if (audio_cap_) {
         audio_cap_->stop();
         audio_cap_.reset();
@@ -984,10 +1227,14 @@ void MainWindow::stop_session() {
         video_cap_->stop();
         video_cap_.reset();
     }
+    if (session_) {
+        session_->stop();
+        session_.reset();
+    }
     desktop_->unmap_touch();
-    ctrl_ipc_.stop();
 
     pad_connected_ = false;
+    telemetry_active_ = false;
     start_btn_->setEnabled(true);
     stop_btn_->setEnabled(false);
     bright_spin_->setEnabled(false);
@@ -997,7 +1244,10 @@ void MainWindow::stop_session() {
     if (act_stop_) act_stop_->setEnabled(false);
     if (act_screen_) act_screen_->setEnabled(false);
     if (tray_bright_menu_) tray_bright_menu_->setEnabled(false);
-    status_lbl_->setText(i18n::tr("Detenido"));
+    const QString st_text = final_status.isEmpty() ? i18n::tr("Detenido") : final_status;
+    status_lbl_->setText(st_text);
+    tray_status_ = st_text;
+    if (tray_) tray_->setToolTip("WUP Desktop — " + tray_status_);
     batt_lbl_->setText(i18n::tr("Batería: —"));
     pad_view_->clear_sample();
 }
@@ -1030,8 +1280,8 @@ void MainWindow::on_status(const QString& st) {
         status_lbl_->setText(i18n::tr("Conexión perdida · reconectando…"));
     } else if (st == "nopad") {
         pad_connected_ = false;
-        status_lbl_->setText(i18n::tr("No se encontró ningún GamePad (¿Stream abierto, misma red?)"));
-        stop_session();
+        stop_session(i18n::tr("No se encontró ningún GamePad (¿Stream abierto, misma red?)"));
+        return;
     } else if (st == "closed") {
         pad_connected_ = false;
         status_lbl_->setText(i18n::tr("Desconectado"));
@@ -1066,25 +1316,57 @@ void MainWindow::on_battery(const BatteryStatus& b) {
 }
 
 void MainWindow::on_telemetry(const TelemetrySample& s) {
-    pad_view_->set_sample(s, cfg_.gyro_scale, cfg_.stick_deadzone);
-    gyro_meter_.feed(s);
-    const auto degs = gyro_meter_.degrees(gyro_scale_spin_->value());
-    for (size_t i = 0; i < 3; ++i) {
-        deg_lbl_[i]->setText(QString::asprintf("%7.1f °", degs[i]));
-        raw_lbl_[i]->setText(QString::asprintf("%8.0f", degs[i] * gyro_scale_spin_->value()));
-    }
-    if (!s.calibrated) {
-        bias_lbl_->setText(i18n::tr("Sesgo: esperando a que el mando esté quieto…"));
+    if (!tabs_) return;
+    const int tab = tabs_->currentIndex();
+    if (tab == 1) {
+        pad_view_->set_sample(s, cfg_.gyro_scale, cfg_.stick_deadzone);
+    } else if (tab == 2) {
+        gyro_meter_.feed(s);
+        const auto degs = gyro_meter_.degrees(gyro_scale_spin_->value());
+        for (size_t i = 0; i < 3; ++i) {
+            deg_lbl_[i]->setText(QString::asprintf("%7.1f °", degs[i]));
+            raw_lbl_[i]->setText(QString::asprintf("%8.0f", degs[i] * gyro_scale_spin_->value()));
+        }
+        if (!s.calibrated) {
+            bias_lbl_->setText(i18n::tr("Sesgo: esperando a que el mando esté quieto…"));
+        }
     }
 }
 
 void MainWindow::run_doctor() {
+    if (doctor_running_.exchange(true)) return;
+    if (doctor_thread_.joinable()) doctor_thread_.join();
+    doctor_btn_->setEnabled(false);
     append_log("— " + i18n::tr("Comprobando el sistema…") + " —");
-    for (const auto& c : desktop_->run_doctor()) {
-        const QString tag = c.ok ? "[OK] " : (c.warn ? "[WARN] " : "[FAIL] ");
-        append_log(tag + QString::fromStdString(c.name + ": " + c.detail));
-        if (!c.hint.empty()) append_log("   -> " + QString::fromStdString(c.hint));
-    }
+    doctor_thread_ = std::thread([this]() {
+        auto de = create_desktop_env();
+        auto checks = de->run_doctor();
+        QMetaObject::invokeMethod(this, [this, checks = std::move(checks)]() {
+            for (const auto& c : checks) {
+                const QString tag = c.ok ? "[OK] " : (c.warn ? "[WARN] " : "[FAIL] ");
+                append_log(tag + QString::fromStdString(c.name + ": " + c.detail));
+                if (!c.hint.empty()) append_log("   -> " + QString::fromStdString(c.hint));
+            }
+            doctor_running_.store(false);
+            doctor_btn_->setEnabled(true);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void MainWindow::run_cleanup() {
+    if (doctor_running_.exchange(true)) return;
+    if (doctor_thread_.joinable()) doctor_thread_.join();
+    cleanup_btn_->setEnabled(false);
+    doctor_thread_ = std::thread([this]() {
+        auto de = create_desktop_env();
+        std::vector<std::string> msgs;
+        de->cleanup_leftovers([&](const std::string& m) { msgs.push_back(m); });
+        QMetaObject::invokeMethod(this, [this, msgs = std::move(msgs)]() {
+            for (const auto& m : msgs) append_log(QString::fromStdString(m));
+            doctor_running_.store(false);
+            cleanup_btn_->setEnabled(true);
+        }, Qt::QueuedConnection);
+    });
 }
 
 } // namespace wup

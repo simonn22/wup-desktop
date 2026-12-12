@@ -315,6 +315,27 @@ public:
     }
 
     void set_abxy_letters(bool abxy_letters) override {
+        if (abxy_letters == abxy_letters_) return;
+        // Release any currently held ABXY keys under the previous mapping so none get stuck.
+        if (pad_fd_ >= 0 && have_prev_pad_) {
+            const uint32_t held_abxy = prev_pad_.btn & (PB_A | PB_B | PB_X | PB_Y);
+            if (held_abxy) {
+                struct AbxyPair { uint32_t pb; uint16_t code; };
+                static constexpr AbxyPair kAbxy[2][4] = {
+                    {{PB_A, BTN_B}, {PB_B, BTN_A}, {PB_X, BTN_Y}, {PB_Y, BTN_X}},
+                    {{PB_A, BTN_A}, {PB_B, BTN_B}, {PB_X, BTN_X}, {PB_Y, BTN_Y}},
+                };
+                UiBatch b;
+                for (const auto& entry : kAbxy[abxy_letters_ ? 1 : 0]) {
+                    if (held_abxy & entry.pb) b.push(EV_KEY, entry.code, 0);
+                }
+                if (b.n > 0) {
+                    b.push(EV_SYN, SYN_REPORT, 0);
+                    b.flush(pad_fd_);
+                }
+                prev_pad_.btn &= ~(PB_A | PB_B | PB_X | PB_Y);
+            }
+        }
         abxy_letters_ = abxy_letters;
     }
 

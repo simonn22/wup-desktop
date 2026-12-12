@@ -22,6 +22,7 @@ static inline void close_fd(SockFd s) { closesocket(s); }
 #else
 #  include <arpa/inet.h>
 #  include <netinet/in.h>
+#  include <sys/select.h>
 #  include <sys/socket.h>
 #  include <sys/time.h>
 #  include <unistd.h>
@@ -538,6 +539,29 @@ void DsuClient::subscribe() {
     impl_->last_sub = mono_now_sec();
 }
 
+void DsuClient::drain() {
+    if (!is_open()) return;
+    uint8_t d[256];
+    for (int i = 0; i < 1024; ++i) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(impl_->sock, &rfds);
+        timeval tv{0, 0};
+#ifdef _WIN32
+        const int r = select(0, &rfds, nullptr, nullptr, &tv);
+#else
+        const int r = select(impl_->sock + 1, &rfds, nullptr, nullptr, &tv);
+#endif
+        if (r <= 0) break;
+        sockaddr_in from{};
+        socklen_t fl = sizeof(from);
+        if (recvfrom(impl_->sock, reinterpret_cast<char*>(d), sizeof(d), 0,
+                     reinterpret_cast<sockaddr*>(&from), &fl) <= 0) {
+            break;
+        }
+    }
+}
+
 std::optional<DsuMotionSample> DsuClient::read() {
     if (!is_open()) return std::nullopt;
     const double now = mono_now_sec();
@@ -596,6 +620,7 @@ std::optional<Vec3> capture_motion_pose(DsuClient& dsu,
     const double t_end = mono_now_sec() + timeout_sec;
     bool moved = !prev.has_value();
     double last_prog = -1.0;
+    dsu.drain();
 
     while (mono_now_sec() < t_end) {
         if (cancel_check && cancel_check()) return std::nullopt;
@@ -605,6 +630,9 @@ std::optional<Vec3> capture_motion_pose(DsuClient& dsu,
             const Vec3 diff{s->accel.x - prev->x, s->accel.y - prev->y, s->accel.z - prev->z};
             if (norm_v(diff) > 0.7) moved = true;
             else continue;
+        }
+        if (!win.empty() && s->ts_us < win.back().ts_us) {
+            win.clear();
         }
         win.push_back(*s);
         while (!win.empty() && s->ts_us > win.front().ts_us && (s->ts_us - win.front().ts_us) > 1200000ull) {
@@ -642,6 +670,7 @@ std::optional<std::vector<DsuMotionSample>> capture_motion_sweep(
     const std::function<bool()>& cancel_check,
     const std::function<void(double)>& on_progress) {
     std::vector<DsuMotionSample> out;
+    dsu.drain();
     const double t0 = mono_now_sec();
     const double t_end = t0 + seconds;
     double last_prog = -1.0;

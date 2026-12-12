@@ -46,6 +46,7 @@ struct Config {
     std::string accel_map;
     std::string gyro_flip;
     std::string accel_flip;
+    std::string capture_output;
     std::string touch_output;
 
     static std::string default_config_dir();

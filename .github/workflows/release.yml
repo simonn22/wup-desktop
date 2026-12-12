@@ -9,6 +9,9 @@ on:
 permissions:
   contents: write
 
+env:
+  WUP_HOMEBREW_REF: 5252e7d0ba365ae93d19746c66f27902ba5fbd1c
+
 jobs:
   build-linux:
     runs-on: ubuntu-24.04
@@ -24,7 +27,8 @@ jobs:
 
       - name: Build libwupstream and WUP Desktop
         run: |
-          git clone --depth 1 https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git clone https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git -C .deps/wup-homebrew checkout -q "$WUP_HOMEBREW_REF"
           (cd .deps/wup-homebrew/libwupstream && sh build.sh)
           cmake --preset linux-release
           cmake --build build-linux
@@ -107,12 +111,14 @@ jobs:
       - name: Build libwupstream, ViGEmClient.dll, and WUP Desktop (Windows)
         shell: msys2 {0}
         run: |
+          set -eu
           echo "WUP_UCRT_BIN=$(cygpath -w /ucrt64/bin)" >> "$GITHUB_ENV"
-          git clone --depth 1 https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git clone https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git -C .deps/wup-homebrew checkout -q "$WUP_HOMEBREW_REF"
           (cd .deps/wup-homebrew/libwupstream && sh build.sh)
           git clone --depth 1 https://github.com/nefarius/ViGEmClient .deps/ViGEmClient
-          cmake -S .deps/ViGEmClient -B .deps/ViGEmClient/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DViGEmClient_DLL=ON || true
-          cmake --build .deps/ViGEmClient/build || true
+          cmake -S .deps/ViGEmClient -B .deps/ViGEmClient/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DViGEmClient_DLL=ON
+          cmake --build .deps/ViGEmClient/build
           cmake --preset windows-mingw-release
           cmake --build build-windows
           ctest --test-dir build-windows --output-on-failure

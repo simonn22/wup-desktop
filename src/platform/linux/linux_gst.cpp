@@ -5,15 +5,19 @@
 //   - QtDBus for org.freedesktop.portal.ScreenCast (Wayland PipeWire FD + node id + restore_token)
 //   - Direct GStreamer C API with appsink (in-memory zero-pipe frame/audio delivery)
 //     Supports both compile-time <gst/gst.h> (when WUP_HAVE_GSTREAMER_DEV is defined) and
-//     runtime dlopen("libgstreamer-1.0.so.0" / "libgstapp-1.0.so.0") so no -devel headers are required!
+//     runtime dlopen("libgstreamer-1.0.so.0" / "libgstapp-1.0.so.0") behind a single GstApi facade.
 #include "platform/linux/linux_desktop.h"
 #include "core/config.h"
 #include "core/padmap.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -42,7 +46,7 @@ namespace wup {
 
 namespace {
 
-// ------------------------------------------------------------------ GStreamer dynamic/static bridge
+// ------------------------------------------------------------------ Unified GStreamer facade
 #ifndef WUP_HAVE_GSTREAMER_DEV
 struct GstElement;
 struct GstBus;
@@ -50,6 +54,7 @@ struct GstMessage;
 struct GstSample;
 struct GstBuffer;
 struct GstCaps;
+struct GstPad;
 struct GstStructure;
 struct GstElementFactory;
 struct GError { uint32_t domain; int code; char* message; };
@@ -67,8 +72,8 @@ struct GstMapInfo {
 constexpr int GST_STATE_NULL = 1;
 constexpr int GST_STATE_PLAYING = 4;
 constexpr int GST_MAP_READ = 1;
-constexpr uint32_t GST_MESSAGE_ERROR = 1u << 1;
 constexpr uint32_t GST_MESSAGE_EOS = 1u << 0;
+constexpr uint32_t GST_MESSAGE_ERROR = 1u << 1;
 constexpr uint64_t GST_MSECOND = 1000000ull;
 
 struct GstApi {
@@ -79,26 +84,27 @@ struct GstApi {
     void* h_gobj = nullptr;
     void* h_glib = nullptr;
 
-    int (*gst_init_check)(int*, char***, GError**) = nullptr;
-    GstElement* (*gst_parse_launch)(const char*, GError**) = nullptr;
-    GstElementFactory* (*gst_element_factory_find)(const char*) = nullptr;
-    void (*gst_object_unref)(void*) = nullptr;
-    GstElement* (*gst_bin_get_by_name)(GstElement*, const char*) = nullptr;
-    int (*gst_element_set_state)(GstElement*, int) = nullptr;
-    GstBus* (*gst_element_get_bus)(GstElement*) = nullptr;
-    GstMessage* (*gst_bus_pop_filtered)(GstBus*, uint32_t) = nullptr;
-    void (*gst_message_parse_error)(GstMessage*, GError**, char**) = nullptr;
-    void (*gst_mini_object_unref)(void*) = nullptr;
-    GstSample* (*gst_app_sink_try_pull_sample)(GstElement*, uint64_t) = nullptr;
-    GstBuffer* (*gst_sample_get_buffer)(GstSample*) = nullptr;
-    GstCaps* (*gst_sample_get_caps)(GstSample*) = nullptr;
-    GstStructure* (*gst_caps_get_structure)(const GstCaps*, unsigned) = nullptr;
-    int (*gst_structure_get_int)(const GstStructure*, const char*, int*) = nullptr;
-    int (*gst_buffer_map)(GstBuffer*, GstMapInfo*, int) = nullptr;
-    void (*gst_buffer_unmap)(GstBuffer*, GstMapInfo*) = nullptr;
-    void (*g_object_set)(void*, const char*, ...) = nullptr;
-    void (*g_error_free)(GError*) = nullptr;
-    void (*g_free)(void*) = nullptr;
+    int (*fn_init_check)(int*, char***, GError**) = nullptr;
+    GstElement* (*fn_parse_launch)(const char*, GError**) = nullptr;
+    GstElementFactory* (*fn_factory_find)(const char*) = nullptr;
+    void (*fn_object_unref)(void*) = nullptr;
+    GstElement* (*fn_bin_get_by_name)(GstElement*, const char*) = nullptr;
+    GstPad* (*fn_element_get_static_pad)(GstElement*, const char*) = nullptr;
+    GstCaps* (*fn_pad_get_current_caps)(GstPad*) = nullptr;
+    int (*fn_element_set_state)(GstElement*, int) = nullptr;
+    GstBus* (*fn_element_get_bus)(GstElement*) = nullptr;
+    GstMessage* (*fn_bus_pop_filtered)(GstBus*, uint32_t) = nullptr;
+    void (*fn_message_parse_error)(GstMessage*, GError**, char**) = nullptr;
+    void (*fn_mini_object_unref)(void*) = nullptr;
+    GstSample* (*fn_try_pull_sample)(GstElement*, uint64_t) = nullptr;
+    GstBuffer* (*fn_sample_get_buffer)(GstSample*) = nullptr;
+    GstStructure* (*fn_caps_get_structure)(const GstCaps*, unsigned) = nullptr;
+    int (*fn_structure_get_int)(const GstStructure*, const char*, int*) = nullptr;
+    int (*fn_buffer_map)(GstBuffer*, GstMapInfo*, int) = nullptr;
+    void (*fn_buffer_unmap)(GstBuffer*, GstMapInfo*) = nullptr;
+    void (*fn_g_object_set)(void*, const char*, ...) = nullptr;
+    void (*fn_g_error_free)(GError*) = nullptr;
+    void (*fn_g_free)(void*) = nullptr;
 
     bool ensure_init(std::string& err) {
         if (initialized) return true;
@@ -112,39 +118,43 @@ struct GstApi {
                 return false;
             }
             auto sym = [](void* h, const char* name) { return dlsym(h, name); };
-            gst_init_check = reinterpret_cast<decltype(gst_init_check)>(sym(h_gst, "gst_init_check"));
-            gst_parse_launch = reinterpret_cast<decltype(gst_parse_launch)>(sym(h_gst, "gst_parse_launch"));
-            gst_element_factory_find = reinterpret_cast<decltype(gst_element_factory_find)>(sym(h_gst, "gst_element_factory_find"));
-            gst_object_unref = reinterpret_cast<decltype(gst_object_unref)>(sym(h_gst, "gst_object_unref"));
-            gst_bin_get_by_name = reinterpret_cast<decltype(gst_bin_get_by_name)>(sym(h_gst, "gst_bin_get_by_name"));
-            gst_element_set_state = reinterpret_cast<decltype(gst_element_set_state)>(sym(h_gst, "gst_element_set_state"));
-            gst_element_get_bus = reinterpret_cast<decltype(gst_element_get_bus)>(sym(h_gst, "gst_element_get_bus"));
-            gst_bus_pop_filtered = reinterpret_cast<decltype(gst_bus_pop_filtered)>(sym(h_gst, "gst_bus_pop_filtered"));
-            gst_message_parse_error = reinterpret_cast<decltype(gst_message_parse_error)>(sym(h_gst, "gst_message_parse_error"));
-            gst_mini_object_unref = reinterpret_cast<decltype(gst_mini_object_unref)>(sym(h_gst, "gst_mini_object_unref"));
-            gst_app_sink_try_pull_sample = reinterpret_cast<decltype(gst_app_sink_try_pull_sample)>(sym(h_app, "gst_app_sink_try_pull_sample"));
-            gst_sample_get_buffer = reinterpret_cast<decltype(gst_sample_get_buffer)>(sym(h_gst, "gst_sample_get_buffer"));
-            gst_sample_get_caps = reinterpret_cast<decltype(gst_sample_get_caps)>(sym(h_gst, "gst_sample_get_caps"));
-            gst_caps_get_structure = reinterpret_cast<decltype(gst_caps_get_structure)>(sym(h_gst, "gst_caps_get_structure"));
-            gst_structure_get_int = reinterpret_cast<decltype(gst_structure_get_int)>(sym(h_gst, "gst_structure_get_int"));
-            gst_buffer_map = reinterpret_cast<decltype(gst_buffer_map)>(sym(h_gst, "gst_buffer_map"));
-            gst_buffer_unmap = reinterpret_cast<decltype(gst_buffer_unmap)>(sym(h_gst, "gst_buffer_unmap"));
-            g_object_set = reinterpret_cast<decltype(g_object_set)>(sym(h_gobj, "g_object_set"));
-            g_error_free = reinterpret_cast<decltype(g_error_free)>(sym(h_glib, "g_error_free"));
-            g_free = reinterpret_cast<decltype(g_free)>(sym(h_glib, "g_free"));
+            fn_init_check = reinterpret_cast<decltype(fn_init_check)>(sym(h_gst, "gst_init_check"));
+            fn_parse_launch = reinterpret_cast<decltype(fn_parse_launch)>(sym(h_gst, "gst_parse_launch"));
+            fn_factory_find = reinterpret_cast<decltype(fn_factory_find)>(sym(h_gst, "gst_element_factory_find"));
+            fn_object_unref = reinterpret_cast<decltype(fn_object_unref)>(sym(h_gst, "gst_object_unref"));
+            fn_bin_get_by_name = reinterpret_cast<decltype(fn_bin_get_by_name)>(sym(h_gst, "gst_bin_get_by_name"));
+            fn_element_get_static_pad = reinterpret_cast<decltype(fn_element_get_static_pad)>(sym(h_gst, "gst_element_get_static_pad"));
+            fn_pad_get_current_caps = reinterpret_cast<decltype(fn_pad_get_current_caps)>(sym(h_gst, "gst_pad_get_current_caps"));
+            fn_element_set_state = reinterpret_cast<decltype(fn_element_set_state)>(sym(h_gst, "gst_element_set_state"));
+            fn_element_get_bus = reinterpret_cast<decltype(fn_element_get_bus)>(sym(h_gst, "gst_element_get_bus"));
+            fn_bus_pop_filtered = reinterpret_cast<decltype(fn_bus_pop_filtered)>(sym(h_gst, "gst_bus_pop_filtered"));
+            fn_message_parse_error = reinterpret_cast<decltype(fn_message_parse_error)>(sym(h_gst, "gst_message_parse_error"));
+            fn_mini_object_unref = reinterpret_cast<decltype(fn_mini_object_unref)>(sym(h_gst, "gst_mini_object_unref"));
+            fn_try_pull_sample = reinterpret_cast<decltype(fn_try_pull_sample)>(sym(h_app, "gst_app_sink_try_pull_sample"));
+            fn_sample_get_buffer = reinterpret_cast<decltype(fn_sample_get_buffer)>(sym(h_gst, "gst_sample_get_buffer"));
+            fn_caps_get_structure = reinterpret_cast<decltype(fn_caps_get_structure)>(sym(h_gst, "gst_caps_get_structure"));
+            fn_structure_get_int = reinterpret_cast<decltype(fn_structure_get_int)>(sym(h_gst, "gst_structure_get_int"));
+            fn_buffer_map = reinterpret_cast<decltype(fn_buffer_map)>(sym(h_gst, "gst_buffer_map"));
+            fn_buffer_unmap = reinterpret_cast<decltype(fn_buffer_unmap)>(sym(h_gst, "gst_buffer_unmap"));
+            fn_g_object_set = reinterpret_cast<decltype(fn_g_object_set)>(sym(h_gobj, "g_object_set"));
+            fn_g_error_free = reinterpret_cast<decltype(fn_g_error_free)>(sym(h_glib, "g_error_free"));
+            fn_g_free = reinterpret_cast<decltype(fn_g_free)>(sym(h_glib, "g_free"));
 
-            if (!gst_init_check || !gst_parse_launch || !gst_app_sink_try_pull_sample ||
-                !gst_sample_get_buffer || !gst_buffer_map || !gst_buffer_unmap) {
+            if (!fn_init_check || !fn_parse_launch || !fn_object_unref || !fn_bin_get_by_name ||
+                !fn_element_set_state || !fn_element_get_bus || !fn_bus_pop_filtered ||
+                !fn_message_parse_error || !fn_mini_object_unref || !fn_try_pull_sample ||
+                !fn_sample_get_buffer || !fn_buffer_map || !fn_buffer_unmap ||
+                !fn_g_object_set || !fn_g_error_free || !fn_g_free) {
                 err = "Simbolos de GStreamer incompletos.";
                 return false;
             }
             loaded = true;
         }
         GError* gerr = nullptr;
-        if (!gst_init_check(nullptr, nullptr, &gerr)) {
+        if (!fn_init_check(nullptr, nullptr, &gerr)) {
             if (gerr) {
                 err = gerr->message ? gerr->message : "gst_init_check fallo";
-                g_error_free(gerr);
+                fn_g_error_free(gerr);
             }
             return false;
         }
@@ -153,20 +163,51 @@ struct GstApi {
     }
 
     bool has_factory(const char* name) {
-        if (!gst_element_factory_find) return false;
-        auto* f = gst_element_factory_find(name);
-        if (f) { gst_object_unref(f); return true; }
+        if (!fn_factory_find) return false;
+        auto* f = fn_factory_find(name);
+        if (f) { fn_object_unref(f); return true; }
         return false;
     }
-};
 
-GstApi& gst_api() {
-    static GstApi api;
-    return api;
-}
+    GstElement* parse_launch(const char* desc, GError** err) { return fn_parse_launch(desc, err); }
+    GstElement* bin_get_by_name(GstElement* bin, const char* name) { return fn_bin_get_by_name(bin, name); }
+    int element_set_state(GstElement* e, int state) { return fn_element_set_state(e, state); }
+    GstBus* element_get_bus(GstElement* e) { return fn_element_get_bus(e); }
+    GstMessage* bus_pop_filtered(GstBus* b, uint32_t mask) { return fn_bus_pop_filtered(b, mask); }
+    void message_parse_error(GstMessage* m, GError** e, char** dbg) { fn_message_parse_error(m, e, dbg); }
+    void object_unref(void* o) { fn_object_unref(o); }
+    void sample_unref(GstSample* s) { fn_mini_object_unref(s); }
+    void message_unref(GstMessage* m) { fn_mini_object_unref(m); }
+    GstSample* try_pull_sample(GstElement* sink, uint64_t timeout_ns) { return fn_try_pull_sample(sink, timeout_ns); }
+    GstBuffer* sample_get_buffer(GstSample* s) { return fn_sample_get_buffer(s); }
+    bool buffer_map(GstBuffer* b, GstMapInfo* m) { return fn_buffer_map(b, m, GST_MAP_READ) != 0; }
+    void buffer_unmap(GstBuffer* b, GstMapInfo* m) { fn_buffer_unmap(b, m); }
+    void set_device(GstElement* e, const char* dev) { fn_g_object_set(e, "device", dev, nullptr); }
+    void error_free(GError* e) { fn_g_error_free(e); }
+    void free_str(char* s) { fn_g_free(s); }
+
+    bool query_element_src_size(GstElement* elem, int& out_w, int& out_h) {
+        if (!elem || !fn_element_get_static_pad || !fn_pad_get_current_caps ||
+            !fn_caps_get_structure || !fn_structure_get_int) {
+            return false;
+        }
+        GstPad* pad = fn_element_get_static_pad(elem, "src");
+        if (!pad) return false;
+        GstCaps* caps = fn_pad_get_current_caps(pad);
+        fn_object_unref(pad);
+        if (!caps) return false;
+        GstStructure* st = fn_caps_get_structure(caps, 0);
+        int w = 0, h = 0;
+        const bool ok = st && fn_structure_get_int(st, "width", &w) && fn_structure_get_int(st, "height", &h) && w > 0 && h > 0;
+        fn_mini_object_unref(caps);
+        if (ok) { out_w = w; out_h = h; }
+        return ok;
+    }
+};
 #else
 struct GstApi {
     bool initialized = false;
+
     bool ensure_init(std::string& err) {
         if (initialized) return true;
         GError* gerr = nullptr;
@@ -180,14 +221,55 @@ struct GstApi {
         initialized = true;
         return true;
     }
+
     bool has_factory(const char* name) {
         auto* f = gst_element_factory_find(name);
         if (f) { gst_object_unref(f); return true; }
         return false;
     }
+
+    GstElement* parse_launch(const char* desc, GError** err) { return gst_parse_launch(desc, err); }
+    GstElement* bin_get_by_name(GstElement* bin, const char* name) { return gst_bin_get_by_name(GST_BIN(bin), name); }
+    int element_set_state(GstElement* e, GstState state) { return static_cast<int>(gst_element_set_state(e, state)); }
+    GstBus* element_get_bus(GstElement* e) { return gst_element_get_bus(e); }
+    GstMessage* bus_pop_filtered(GstBus* b, uint32_t mask) {
+        return gst_bus_pop_filtered(b, static_cast<GstMessageType>(mask));
+    }
+    void message_parse_error(GstMessage* m, GError** e, char** dbg) { gst_message_parse_error(m, e, dbg); }
+    void object_unref(void* o) { gst_object_unref(o); }
+    void sample_unref(GstSample* s) { gst_sample_unref(s); }
+    void message_unref(GstMessage* m) { gst_message_unref(m); }
+    GstSample* try_pull_sample(GstElement* sink, uint64_t timeout_ns) {
+        return gst_app_sink_try_pull_sample(GST_APP_SINK(sink), timeout_ns);
+    }
+    GstBuffer* sample_get_buffer(GstSample* s) { return gst_sample_get_buffer(s); }
+    bool buffer_map(GstBuffer* b, GstMapInfo* m) { return gst_buffer_map(b, m, GST_MAP_READ) != FALSE; }
+    void buffer_unmap(GstBuffer* b, GstMapInfo* m) { gst_buffer_unmap(b, m); }
+    void set_device(GstElement* e, const char* dev) { g_object_set(e, "device", dev, nullptr); }
+    void error_free(GError* e) { g_error_free(e); }
+    void free_str(char* s) { g_free(s); }
+
+    bool query_element_src_size(GstElement* elem, int& out_w, int& out_h) {
+        if (!elem) return false;
+        GstPad* pad = gst_element_get_static_pad(elem, "src");
+        if (!pad) return false;
+        GstCaps* caps = gst_pad_get_current_caps(pad);
+        gst_object_unref(pad);
+        if (!caps) return false;
+        GstStructure* st = gst_caps_get_structure(caps, 0);
+        int w = 0, h = 0;
+        const bool ok = st && gst_structure_get_int(st, "width", &w) && gst_structure_get_int(st, "height", &h) && w > 0 && h > 0;
+        gst_caps_unref(caps);
+        if (ok) { out_w = w; out_h = h; }
+        return ok;
+    }
 };
-GstApi& gst_api() { static GstApi api; return api; }
 #endif
+
+GstApi& gst_api() {
+    static GstApi api;
+    return api;
+}
 
 std::string build_scale_stage(bool use_hw) {
     auto& g = gst_api();
@@ -214,6 +296,76 @@ struct PortalStream {
     int width = 0, height = 0;
     bool has_size = false;
 };
+
+void close_portal_session(const std::string& session_handle) {
+    if (session_handle.empty()) return;
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected()) return;
+    QDBusMessage call = QDBusMessage::createMethodCall(
+        "org.freedesktop.portal.Desktop",
+        QString::fromStdString(session_handle),
+        "org.freedesktop.portal.Session",
+        "Close");
+    bus.call(call, QDBus::NoBlock);
+}
+
+std::string to_lower_ascii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+std::string detect_wayland_output(IDesktopEnv& de,
+                                  const std::set<std::string>& before_outputs,
+                                  const PortalStream& ps,
+                                  bool is_virtual,
+                                  OutputInfo* out_info = nullptr) {
+    const auto outs = de.list_outputs();
+    if (outs.empty()) return {};
+
+    auto pick = [&](const OutputInfo& o) -> std::string {
+        if (out_info) *out_info = o;
+        return o.name;
+    };
+
+    if (is_virtual && !before_outputs.empty()) {
+        std::vector<OutputInfo> added;
+        for (const auto& o : outs) {
+            if (!before_outputs.count(o.name)) added.push_back(o);
+        }
+        if (!added.empty()) {
+            std::sort(added.begin(), added.end(),
+                      [](const OutputInfo& a, const OutputInfo& b) { return a.name < b.name; });
+            return pick(added.front());
+        }
+    }
+
+    if (ps.has_pos || ps.has_size) {
+        const std::string matched = match_output_by_geometry(
+            outs,
+            ps.has_pos ? std::optional<std::pair<int, int>>({ps.pos_x, ps.pos_y}) : std::nullopt,
+            ps.has_size ? std::optional<std::pair<int, int>>({ps.width, ps.height}) : std::nullopt);
+        if (!matched.empty()) {
+            for (const auto& o : outs) {
+                if (o.name == matched) return pick(o);
+            }
+            return matched;
+        }
+    }
+
+    if (is_virtual) {
+        std::vector<OutputInfo> virt;
+        for (const auto& o : outs) {
+            const std::string low = to_lower_ascii(o.name);
+            if (low.rfind("virtual", 0) == 0 ||
+                low.rfind("headless", 0) == 0 ||
+                low.find("wup-gamepad") != std::string::npos) {
+                virt.push_back(o);
+            }
+        }
+        if (virt.size() == 1) return pick(virt.front());
+    }
+    return {};
+}
 
 } // namespace
 
@@ -331,6 +483,12 @@ bool open_wayland_screencast(uint32_t source_type,
     }
     out.session_handle = session_handle.toStdString();
 
+    auto abort_session = [&]() {
+        close_portal_session(out.session_handle);
+        out.session_handle.clear();
+        return false;
+    };
+
     // 2. SelectSources
     const QString tok2 = QString("wup_%1_2").arg(rnd, 0, 16);
     QVariantMap sel_opts;
@@ -353,7 +511,7 @@ bool open_wayland_screencast(uint32_t source_type,
     if (!run_portal_call("SelectSources",
                          {QVariant::fromValue(QDBusObjectPath(session_handle)), sel_opts},
                          tok2, res, error)) {
-        return false;
+        return abort_session();
     }
 
     // 3. Start
@@ -363,7 +521,7 @@ bool open_wayland_screencast(uint32_t source_type,
     if (!run_portal_call("Start",
                          {QVariant::fromValue(QDBusObjectPath(session_handle)), QString(), start_opts},
                          tok3, res, error)) {
-        return false;
+        return abort_session();
     }
 
     if (portal_ver >= 4 && remember && !token_path.empty()) {
@@ -381,7 +539,7 @@ bool open_wayland_screencast(uint32_t source_type,
     const QVariant streams_var = res.value("streams");
     if (!streams_var.isValid()) {
         error = "El portal no devolvio ningun flujo de video.";
-        return false;
+        return abort_session();
     }
     const QDBusArgument streams_arg = streams_var.value<QDBusArgument>();
     bool found_stream = false;
@@ -413,7 +571,7 @@ bool open_wayland_screencast(uint32_t source_type,
     streams_arg.endArray();
     if (!found_stream) {
         error = "El portal devolvio una lista de flujos vacia.";
-        return false;
+        return abort_session();
     }
 
     // 4. OpenPipeWireRemote -> QDBusUnixFileDescriptor
@@ -426,15 +584,19 @@ bool open_wayland_screencast(uint32_t source_type,
     const QDBusMessage open_rep = QDBusConnection::sessionBus().call(open_call, QDBus::Block, 5000);
     if (open_rep.type() != QDBusMessage::ReplyMessage || open_rep.arguments().isEmpty()) {
         error = "OpenPipeWireRemote fallo: " + open_rep.errorMessage().toStdString();
-        return false;
+        return abort_session();
     }
     const QDBusUnixFileDescriptor ufd = open_rep.arguments().at(0).value<QDBusUnixFileDescriptor>();
     if (!ufd.isValid()) {
         error = "Descriptor PipeWire invalido.";
-        return false;
+        return abort_session();
     }
     out.pw_fd = ::dup(ufd.fileDescriptor());
-    return out.pw_fd >= 0;
+    if (out.pw_fd < 0) {
+        error = "dup() sobre descriptor PipeWire fallo.";
+        return abort_session();
+    }
+    return true;
 }
 
 // ------------------------------------------------------------------ LinuxVideoCapture
@@ -457,6 +619,11 @@ public:
         const LinuxEnvInfo env = detect_linux_environment();
         std::string pipe_desc;
         int src_w = 0, src_h = 0;
+        const bool is_virtual = (cfg.mode == "virtual" || cfg.mode == "native");
+        const bool need_wayland_detect = (env.session_type != "x11" && cfg.mode != "window");
+        std::set<std::string> before_outputs;
+        PortalStream ps;
+        auto de = create_linux_desktop_env();
 
         if (env.session_type == "x11") {
             const std::string scale = build_scale_stage(cfg.hw_scale);
@@ -470,7 +637,6 @@ public:
                 }
                 src += " xid=" + std::to_string(xid);
             } else {
-                auto de = create_linux_desktop_env();
                 const auto outs = de->list_outputs();
                 const OutputInfo* chosen = nullptr;
                 for (const auto& o : outs) {
@@ -479,9 +645,15 @@ public:
                 }
                 if (!chosen && !outs.empty()) chosen = &outs[0];
                 if (chosen && chosen->width > 0 && chosen->height > 0) {
-                    output_name_ = chosen->name;
+                    {
+                        std::lock_guard<std::mutex> lk(meta_mu_);
+                        output_name_ = chosen->name;
+                    }
                     src_w = chosen->width;
                     src_h = chosen->height;
+                    if (cfg.on_output_rect) {
+                        cfg.on_output_rect(chosen->name, chosen->x, chosen->y, chosen->width, chosen->height);
+                    }
                     src += " startx=" + std::to_string(chosen->x) +
                            " starty=" + std::to_string(chosen->y) +
                            " endx=" + std::to_string(chosen->x + chosen->width - 1) +
@@ -493,18 +665,45 @@ public:
                         scale + " ! video/x-raw,format=BGRA,width=854,height=480,pixel-aspect-ratio=1/1 ! "
                         "appsink name=sink max-buffers=1 drop=true sync=false";
         } else {
+            // Snapshot outputs BEFORE creating the virtual monitor / opening the portal
+            // so we can reliably detect newly created virtual outputs (e.g. KDE Virtual-1).
+            if (need_wayland_detect) {
+                for (const auto& o : de->list_outputs()) before_outputs.insert(o.name);
+            }
+
             // Wayland via xdg-desktop-portal + PipeWire
             uint32_t src_type = 1u; // MONITOR
-            if (cfg.mode == "window") src_type = 2u;
-            else if (cfg.mode == "virtual") src_type = 4u;
-            else if (cfg.mode == "native") {
+            if (cfg.mode == "window") {
+                src_type = 2u;
+            } else if (cfg.mode == "virtual") {
+                const uint32_t avail = portal_get_uint_prop("AvailableSourceTypes", 0);
+                if (avail & 4u) {
+                    src_type = 4u;
+                } else if (env.desktop == "sway" || env.desktop == "hyprland") {
+                    vmon_ = create_linux_native_virtual_monitor(env, kVideoWidth, kVideoHeight, err);
+                    if (!vmon_) {
+                        if (on_log) on_log(err);
+                        return false;
+                    }
+                    {
+                        std::lock_guard<std::mutex> lk(meta_mu_);
+                        output_name_ = vmon_->output_name;
+                    }
+                    src_type = 1u;
+                } else {
+                    src_type = 4u;
+                }
+            } else if (cfg.mode == "native") {
                 if (env.desktop == "kde" || env.desktop == "sway" || env.desktop == "hyprland") {
                     vmon_ = create_linux_native_virtual_monitor(env, kVideoWidth, kVideoHeight, err);
                     if (!vmon_) {
                         if (on_log) on_log(err);
                         return false;
                     }
-                    output_name_ = vmon_->output_name;
+                    {
+                        std::lock_guard<std::mutex> lk(meta_mu_);
+                        output_name_ = vmon_->output_name;
+                    }
                     src_type = 1u;
                 } else {
                     src_type = 4u;
@@ -515,26 +714,17 @@ public:
                 ? (Config::default_config_dir() + "/wup-desktop-token-" + cfg.mode)
                 : std::string();
 
-            PortalStream ps;
             if (!open_wayland_screencast(src_type, cfg.remember_source, token_file, ps, err)) {
                 if (on_log) on_log(err);
-                if (vmon_) vmon_->destroy();
+                if (vmon_) { vmon_->destroy(); vmon_.reset(); }
                 return false;
             }
+            portal_session_handle_ = ps.session_handle;
             pw_fd_ = ps.pw_fd;
             if (ps.has_size) { src_w = ps.width; src_h = ps.height; }
 
-            if (output_name_.empty() && (ps.has_pos || ps.has_size)) {
-                auto de = create_linux_desktop_env();
-                const auto outs = de->list_outputs();
-                output_name_ = match_output_by_geometry(
-                    outs,
-                    ps.has_pos ? std::optional<std::pair<int, int>>({ps.pos_x, ps.pos_y}) : std::nullopt,
-                    ps.has_size ? std::optional<std::pair<int, int>>({ps.width, ps.height}) : std::nullopt);
-            }
-
             const std::string scale = build_scale_stage(cfg.hw_scale);
-            const std::string pref = (cfg.mode == "virtual" || cfg.mode == "native")
+            const std::string pref = is_virtual
                 ? "video/x-raw,width=854,height=480; video/x-raw ! "
                 : "";
             pipe_desc = "pipewiresrc name=vsrc fd=" + std::to_string(pw_fd_) +
@@ -545,105 +735,128 @@ public:
                         "appsink name=sink max-buffers=1 drop=true sync=false";
         }
 
-        touch_rect_ = compute_touch_rect(src_w, src_h);
+        {
+            std::lock_guard<std::mutex> lk(meta_mu_);
+            touch_rect_ = compute_touch_rect(src_w, src_h);
+        }
 
         GError* gerr = nullptr;
-#ifdef WUP_HAVE_GSTREAMER_DEV
-        pipe_ = gst_parse_launch(pipe_desc.c_str(), &gerr);
-#else
-        pipe_ = g.gst_parse_launch(pipe_desc.c_str(), &gerr);
-#endif
+        pipe_ = g.parse_launch(pipe_desc.c_str(), &gerr);
         if (!pipe_ || gerr) {
-            std::string msg = gerr && gerr->message ? gerr->message : "gst_parse_launch fallo";
-#ifdef WUP_HAVE_GSTREAMER_DEV
-            if (gerr) g_error_free(gerr);
-#else
-            if (gerr) g.g_error_free(gerr);
-#endif
+            std::string msg = (gerr && gerr->message) ? gerr->message : "gst_parse_launch fallo";
+            if (gerr) g.error_free(gerr);
             if (on_log) on_log("Error al crear pipeline GStreamer: " + msg);
             stop();
             return false;
         }
 
-#ifdef WUP_HAVE_GSTREAMER_DEV
-        sink_ = gst_bin_get_by_name(GST_BIN(pipe_), "sink");
-        gst_element_set_state(pipe_, GST_STATE_PLAYING);
-#else
-        sink_ = g.gst_bin_get_by_name(pipe_, "sink");
-        g.gst_element_set_state(pipe_, GST_STATE_PLAYING);
-#endif
+        sink_ = g.bin_get_by_name(pipe_, "sink");
         if (!sink_) {
             if (on_log) on_log("No se encontro appsink en el pipeline de video.");
             stop();
             return false;
         }
+        vsrc_ = g.bin_get_by_name(pipe_, "vsrc");
+        g.element_set_state(pipe_, GST_STATE_PLAYING);
 
-        stop_req_.store(false);
-        pull_thread_ = std::thread([this, on_frame, on_log, src_w, src_h]() {
-            auto& g = gst_api();
-#ifdef WUP_HAVE_GSTREAMER_DEV
-            GstBus* bus = gst_element_get_bus(pipe_);
-#else
-            GstBus* bus = g.gst_element_get_bus(pipe_);
-#endif
-            while (!stop_req_.load()) {
-#ifdef WUP_HAVE_GSTREAMER_DEV
-                GstSample* sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink_), 50 * GST_MSECOND);
-#else
-                GstSample* sample = g.gst_app_sink_try_pull_sample(sink_, 50 * GST_MSECOND);
-#endif
-                if (sample) {
-#ifdef WUP_HAVE_GSTREAMER_DEV
-                    GstBuffer* buf = gst_sample_get_buffer(sample);
-                    GstMapInfo map{};
-                    if (buf && gst_buffer_map(buf, &map, GST_MAP_READ)) {
-                        if (map.size >= kFrameBytes && on_frame) {
-                            on_frame(map.data, PixelFormat::BGRA, src_w, src_h);
-                        }
-                        gst_buffer_unmap(buf, &map);
+        // Detect newly created Wayland virtual output (or matched real output) after pipeline starts,
+        // polling briefly because KWin/compositors can expose the virtual output asynchronously.
+        if (need_wayland_detect && captured_output_name().empty()) {
+            const int max_tries = is_virtual ? 12 : 1;
+            for (int tries = 0; tries < max_tries; ++tries) {
+                OutputInfo info{};
+                const std::string detected = detect_wayland_output(*de, before_outputs, ps, is_virtual, &info);
+                if (!detected.empty()) {
+                    {
+                        std::lock_guard<std::mutex> lk(meta_mu_);
+                        output_name_ = detected;
                     }
-                    gst_sample_unref(sample);
-#else
-                    GstBuffer* buf = g.gst_sample_get_buffer(sample);
-                    GstMapInfo map{};
-                    if (buf && g.gst_buffer_map(buf, &map, GST_MAP_READ)) {
-                        if (map.size >= kFrameBytes && on_frame) {
-                            on_frame(map.data, PixelFormat::BGRA, src_w, src_h);
-                        }
-                        g.gst_buffer_unmap(buf, &map);
+                    if (cfg.on_output_rect) {
+                        cfg.on_output_rect(detected, info.x, info.y, info.width, info.height);
                     }
-                    g.gst_mini_object_unref(sample);
-#endif
+                    break;
                 }
-                if (bus) {
-#ifdef WUP_HAVE_GSTREAMER_DEV
-                    GstMessage* msg = gst_bus_pop_filtered(bus, static_cast<GstMessageType>(GST_MESSAGE_ERROR | GST_MESSAGE_EOS));
-                    if (msg) {
-                        if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
-                            GError* e = nullptr; char* dbg = nullptr;
-                            gst_message_parse_error(msg, &e, &dbg);
-                            if (on_log && e && e->message) on_log(std::string("GStreamer video: ") + e->message);
-                            if (e) g_error_free(e);
-                            if (dbg) g_free(dbg);
-                        }
-                        gst_message_unref(msg);
-                        break;
-                    }
-#else
-                    GstMessage* msg = g.gst_bus_pop_filtered(bus, GST_MESSAGE_ERROR | GST_MESSAGE_EOS);
-                    if (msg) {
-                        g.gst_mini_object_unref(msg);
-                        break;
-                    }
-#endif
+                if (tries + 1 < max_tries) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 }
             }
-            if (bus) {
-#ifdef WUP_HAVE_GSTREAMER_DEV
-                gst_object_unref(bus);
-#else
-                g.gst_object_unref(bus);
-#endif
+        }
+
+        auto on_ended = cfg.on_ended;
+        auto on_output_rect = cfg.on_output_rect;
+        stop_req_.store(false);
+        pull_thread_ = std::thread([this, on_frame, on_log, on_ended, on_output_rect,
+                                    need_wayland_detect, is_virtual, before_outputs, ps,
+                                    init_w = src_w, init_h = src_h]() {
+            auto& api = gst_api();
+            GstBus* bus = api.element_get_bus(pipe_);
+            int cur_w = init_w;
+            int cur_h = init_h;
+            unsigned frame_counter = 0;
+            bool output_resolved = !captured_output_name().empty();
+            std::string end_reason;
+
+            while (!stop_req_.load()) {
+                GstSample* sample = api.try_pull_sample(sink_, 50 * GST_MSECOND);
+                if (sample) {
+                    if (!output_resolved && need_wayland_detect && (frame_counter == 1u || frame_counter == 15u || frame_counter == 45u)) {
+                        auto bg_de = create_linux_desktop_env();
+                        OutputInfo info{};
+                        const std::string detected = detect_wayland_output(*bg_de, before_outputs, ps, is_virtual, &info);
+                        if (!detected.empty()) {
+                            {
+                                std::lock_guard<std::mutex> lk(meta_mu_);
+                                output_name_ = detected;
+                            }
+                            output_resolved = true;
+                            if (on_output_rect) {
+                                on_output_rect(detected, info.x, info.y, info.width, info.height);
+                            }
+                        }
+                    }
+                    if (vsrc_ && (cur_w == 0 || cur_h == 0 || (frame_counter % 30u) == 0u)) {
+                        int nw = 0, nh = 0;
+                        if (api.query_element_src_size(vsrc_, nw, nh) && (nw != cur_w || nh != cur_h)) {
+                            cur_w = nw;
+                            cur_h = nh;
+                            std::lock_guard<std::mutex> lk(meta_mu_);
+                            touch_rect_ = compute_touch_rect(cur_w, cur_h);
+                        }
+                    }
+                    ++frame_counter;
+                    GstBuffer* buf = api.sample_get_buffer(sample);
+                    GstMapInfo map{};
+                    if (buf && api.buffer_map(buf, &map)) {
+                        if (map.size >= kFrameBytes && on_frame) {
+                            on_frame(map.data, PixelFormat::BGRA, cur_w, cur_h);
+                        }
+                        api.buffer_unmap(buf, &map);
+                    }
+                    api.sample_unref(sample);
+                }
+                if (bus) {
+                    if (GstMessage* emsg = api.bus_pop_filtered(bus, GST_MESSAGE_ERROR)) {
+                        GError* e = nullptr;
+                        char* dbg = nullptr;
+                        api.message_parse_error(emsg, &e, &dbg);
+                        end_reason = (e && e->message) ? std::string(e->message) : "Error de GStreamer";
+                        if (on_log) on_log("GStreamer video: " + end_reason);
+                        if (e) api.error_free(e);
+                        if (dbg) api.free_str(dbg);
+                        api.message_unref(emsg);
+                        break;
+                    }
+                    if (GstMessage* eos = api.bus_pop_filtered(bus, GST_MESSAGE_EOS)) {
+                        end_reason = "La fuente de video se cerro (EOS).";
+                        if (on_log) on_log("GStreamer video: " + end_reason);
+                        api.message_unref(eos);
+                        break;
+                    }
+                }
+            }
+            if (bus) api.object_unref(bus);
+            if (!stop_req_.load() && !end_reason.empty() && on_ended) {
+                on_ended(end_reason);
             }
         });
         return true;
@@ -653,30 +866,43 @@ public:
         stop_req_.store(true);
         if (pull_thread_.joinable()) pull_thread_.join();
         if (pipe_) {
-#ifdef WUP_HAVE_GSTREAMER_DEV
-            gst_element_set_state(pipe_, GST_STATE_NULL);
-            if (sink_) { gst_object_unref(sink_); sink_ = nullptr; }
-            gst_object_unref(pipe_);
-#else
             auto& g = gst_api();
-            g.gst_element_set_state(pipe_, GST_STATE_NULL);
-            if (sink_) { g.gst_object_unref(sink_); sink_ = nullptr; }
-            g.gst_object_unref(pipe_);
-#endif
+            g.element_set_state(pipe_, GST_STATE_NULL);
+            if (vsrc_) { g.object_unref(vsrc_); vsrc_ = nullptr; }
+            if (sink_) { g.object_unref(sink_); sink_ = nullptr; }
+            g.object_unref(pipe_);
             pipe_ = nullptr;
         }
         if (pw_fd_ >= 0) { ::close(pw_fd_); pw_fd_ = -1; }
+        if (!portal_session_handle_.empty()) {
+            close_portal_session(portal_session_handle_);
+            portal_session_handle_.clear();
+        }
         if (vmon_) { vmon_->destroy(); vmon_.reset(); }
+        {
+            std::lock_guard<std::mutex> lk(meta_mu_);
+            output_name_.clear();
+        }
     }
 
-    std::string captured_output_name() const override { return output_name_; }
-    TouchRect active_touch_rect() const override { return touch_rect_; }
+    std::string captured_output_name() const override {
+        std::lock_guard<std::mutex> lk(meta_mu_);
+        return output_name_;
+    }
+
+    TouchRect active_touch_rect() const override {
+        std::lock_guard<std::mutex> lk(meta_mu_);
+        return touch_rect_;
+    }
 
 private:
     GstElement* pipe_ = nullptr;
     GstElement* sink_ = nullptr;
+    GstElement* vsrc_ = nullptr;
     int pw_fd_ = -1;
+    std::string portal_session_handle_;
     std::unique_ptr<LinuxVirtualMonitor> vmon_;
+    mutable std::mutex meta_mu_;
     std::string output_name_;
     TouchRect touch_rect_{0.0f, 0.0f, 1.0f, 1.0f};
     std::atomic<bool> stop_req_{false};
@@ -732,75 +958,42 @@ public:
             "appsink name=asink max-buffers=8 drop=true sync=false";
 
         GError* gerr = nullptr;
-#ifdef WUP_HAVE_GSTREAMER_DEV
-        pipe_ = gst_parse_launch(desc.c_str(), &gerr);
-#else
-        pipe_ = g.gst_parse_launch(desc.c_str(), &gerr);
-#endif
+        pipe_ = g.parse_launch(desc.c_str(), &gerr);
         if (!pipe_ || gerr) {
-            std::string msg = gerr && gerr->message ? gerr->message : "gst_parse_launch fallo";
-#ifdef WUP_HAVE_GSTREAMER_DEV
-            if (gerr) g_error_free(gerr);
-#else
-            if (gerr) g.g_error_free(gerr);
-#endif
+            std::string msg = (gerr && gerr->message) ? gerr->message : "gst_parse_launch fallo";
+            if (gerr) g.error_free(gerr);
             if (on_log) on_log("Audio desactivado: " + msg);
             stop();
             return false;
         }
 
         if (!device.empty()) {
-#ifdef WUP_HAVE_GSTREAMER_DEV
-            GstElement* s = gst_bin_get_by_name(GST_BIN(pipe_), "src");
-            if (s) { g_object_set(s, "device", device.c_str(), nullptr); gst_object_unref(s); }
-#else
-            GstElement* s = g.gst_bin_get_by_name(pipe_, "src");
-            if (s) { g.g_object_set(s, "device", device.c_str(), nullptr); g.gst_object_unref(s); }
-#endif
+            if (GstElement* s = g.bin_get_by_name(pipe_, "src")) {
+                g.set_device(s, device.c_str());
+                g.object_unref(s);
+            }
         }
 
-#ifdef WUP_HAVE_GSTREAMER_DEV
-        sink_ = gst_bin_get_by_name(GST_BIN(pipe_), "asink");
-        gst_element_set_state(pipe_, GST_STATE_PLAYING);
-#else
-        sink_ = g.gst_bin_get_by_name(pipe_, "asink");
-        g.gst_element_set_state(pipe_, GST_STATE_PLAYING);
-#endif
+        sink_ = g.bin_get_by_name(pipe_, "asink");
         if (!sink_) { stop(); return false; }
+        g.element_set_state(pipe_, GST_STATE_PLAYING);
 
         stop_req_.store(false);
         pull_thread_ = std::thread([this, on_samples]() {
-            auto& g = gst_api();
+            auto& api = gst_api();
             while (!stop_req_.load()) {
-#ifdef WUP_HAVE_GSTREAMER_DEV
-                GstSample* sample = gst_app_sink_try_pull_sample(GST_APP_SINK(sink_), 50 * GST_MSECOND);
-#else
-                GstSample* sample = g.gst_app_sink_try_pull_sample(sink_, 50 * GST_MSECOND);
-#endif
+                GstSample* sample = api.try_pull_sample(sink_, 50 * GST_MSECOND);
                 if (!sample) continue;
-#ifdef WUP_HAVE_GSTREAMER_DEV
-                GstBuffer* buf = gst_sample_get_buffer(sample);
+                GstBuffer* buf = api.sample_get_buffer(sample);
                 GstMapInfo map{};
-                if (buf && gst_buffer_map(buf, &map, GST_MAP_READ)) {
+                if (buf && api.buffer_map(buf, &map)) {
                     const size_t frames = map.size / 4;
                     if (frames > 0 && on_samples) {
                         on_samples(reinterpret_cast<const int16_t*>(map.data), frames);
                     }
-                    gst_buffer_unmap(buf, &map);
+                    api.buffer_unmap(buf, &map);
                 }
-                gst_sample_unref(sample);
-#else
-                GstBuffer* buf = g.gst_sample_get_buffer(sample);
-                GstMapInfo map{};
-                if (buf && g.gst_buffer_map(buf, &map, GST_MAP_READ)) {
-                    const size_t frames = map.size / 4;
-                    if (frames > 0 && on_samples) {
-                        on_samples(reinterpret_cast<const int16_t*>(map.data), frames);
-                    }
-                    g.gst_buffer_unmap(buf, &map);
-                }
-                g.gst_mini_object_unref(sample);
-#endif
+                api.sample_unref(sample);
             }
         });
         return true;
@@ -810,16 +1003,10 @@ public:
         stop_req_.store(true);
         if (pull_thread_.joinable()) pull_thread_.join();
         if (pipe_) {
-#ifdef WUP_HAVE_GSTREAMER_DEV
-            gst_element_set_state(pipe_, GST_STATE_NULL);
-            if (sink_) { gst_object_unref(sink_); sink_ = nullptr; }
-            gst_object_unref(pipe_);
-#else
             auto& g = gst_api();
-            g.gst_element_set_state(pipe_, GST_STATE_NULL);
-            if (sink_) { g.gst_object_unref(sink_); sink_ = nullptr; }
-            g.gst_object_unref(pipe_);
-#endif
+            g.element_set_state(pipe_, GST_STATE_NULL);
+            if (sink_) { g.object_unref(sink_); sink_ = nullptr; }
+            g.object_unref(pipe_);
             pipe_ = nullptr;
         }
         if (vsink_) { vsink_->destroy(); vsink_.reset(); }

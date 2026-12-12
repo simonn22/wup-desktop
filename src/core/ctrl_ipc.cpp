@@ -2,6 +2,8 @@
 // Copyright (C) 2026 simonn22
 #include "core/ctrl_ipc.h"
 
+#include <memory>
+
 #include <QLocalSocket>
 
 #include "core/config.h"
@@ -11,13 +13,27 @@ namespace wup {
 CtrlIpcServer::CtrlIpcServer(QObject* parent) : QObject(parent) {
     connect(&server_, &QLocalServer::newConnection, this, [this]() {
         while (QLocalSocket* sock = server_.nextPendingConnection()) {
-            connect(sock, &QLocalSocket::readyRead, this, [this, sock]() {
-                const QByteArray data = sock->readAll();
-                if (!data.isEmpty() && on_command_) {
-                    on_command_(data.toStdString());
+            auto buf = std::make_shared<QByteArray>();
+            connect(sock, &QLocalSocket::readyRead, this, [this, sock, buf]() {
+                buf->append(sock->readAll());
+                const qsizetype last_nl = buf->lastIndexOf('\n');
+                if (last_nl >= 0) {
+                    const QByteArray complete = buf->left(last_nl + 1);
+                    buf->remove(0, last_nl + 1);
+                    if (on_command_) {
+                        on_command_(complete.toStdString());
+                    }
                 }
             });
-            connect(sock, &QLocalSocket::disconnected, sock, &QObject::deleteLater);
+            connect(sock, &QLocalSocket::disconnected, this, [this, sock, buf]() {
+                if (!buf->isEmpty()) {
+                    if (on_command_) {
+                        on_command_(buf->toStdString());
+                    }
+                    buf->clear();
+                }
+                sock->deleteLater();
+            });
         }
     });
 }

@@ -60,6 +60,22 @@ void test_parsers() {
     const std::string matched = wup::match_output_by_geometry(outs, std::pair{1920, 0}, std::pair{854, 480});
     CHECK(matched == "WUP-GamePad");
 
+    // KDE Plasma 6 ANSI-colored output with portal Virtual-1 monitor
+    const std::string kscreen_p6 =
+        "\x1b[01;32mOutput: \x1b[0;0m1 DP-1 11111111-2222-3333-4444-555555555555\n"
+        "\tenabled\n"
+        "\tconnected\n"
+        "\tpriority 1\n"
+        "\tGeometry: 0,0 1920x1080\n"
+        "\x1b[01;32mOutput: \x1b[0;0m2 Virtual-1 66666666-7777-8888-9999-aaaaaaaaaaaa\n"
+        "\tenabled\n"
+        "\tconnected\n"
+        "\tpriority 2\n"
+        "\tGeometry: 1920,0 854x480\n";
+    auto outs_p6 = wup::parse_kscreen_output_infos(kscreen_p6);
+    CHECK(outs_p6.size() == 2);
+    CHECK(outs_p6[1].name == "Virtual-1" && outs_p6[1].width == 854 && outs_p6[1].height == 480);
+
     const std::string hypr_json = R"([
         {"id": 0, "name": "DP-1", "x": 0, "y": 0, "width": 2560, "height": 1440, "focused": true, "disabled": false},
         {"id": 1, "name": "HDMI-1", "disabled": true}

@@ -137,7 +137,7 @@ public:
 
     bool init(bool abxy_letters, bool enable_touch, LogCallback on_log) override {
         close();
-        abxy_letters_ = abxy_letters;
+        abxy_letters_.store(abxy_letters, std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> lk(rumble_mu_);
             rumble_.init(rumble_strength_);
@@ -156,6 +156,9 @@ public:
                     if (on_log) on_log("Mando virtual Xbox 360 creado (ViGEmBus).");
                 } else {
                     if (target_) { vigem_.vigem_target_free(target_); target_ = nullptr; }
+                    vigem_.vigem_disconnect(client_);
+                    vigem_.vigem_free(client_);
+                    client_ = nullptr;
                     if (on_log) on_log("ViGEmBus no pudo conectar el mando virtual.");
                 }
             } else {
@@ -170,6 +173,7 @@ public:
         if (enable_touch) {
             if (InitializeTouchInjection(1, TOUCH_FEEDBACK_DEFAULT)) {
                 touch_ready_ = true;
+                std::lock_guard<std::mutex> tlk(touch_mu_);
                 if (target_w_ <= 0 || target_h_ <= 0) {
                     target_x_ = 0;
                     target_y_ = 0;
@@ -222,7 +226,7 @@ public:
         if (!target_ || !client_) return;
 
         XusbReport rep{};
-        if (abxy_letters_) {
+        if (abxy_letters_.load(std::memory_order_relaxed)) {
             if (s.btn & PB_A) rep.wButtons |= kXusbA;
             if (s.btn & PB_B) rep.wButtons |= kXusbB;
             if (s.btn & PB_X) rep.wButtons |= kXusbX;
@@ -261,8 +265,17 @@ public:
 
     void update_touch(const PadState& s) override {
         if (!touch_ready_) return;
-        const int px = target_x_ + std::clamp(static_cast<int>(s.tx * target_w_), 0, std::max(0, target_w_ - 1));
-        const int py = target_y_ + std::clamp(static_cast<int>(s.ty * target_h_), 0, std::max(0, target_h_ - 1));
+        int tx0 = 0, ty0 = 0, tw = 0, th = 0;
+        {
+            std::lock_guard<std::mutex> tlk(touch_mu_);
+            tx0 = target_x_;
+            ty0 = target_y_;
+            tw = target_w_;
+            th = target_h_;
+        }
+        if (tw <= 0 || th <= 0) return;
+        const int px = tx0 + std::clamp(static_cast<int>(s.tx * tw), 0, tw - 1);
+        const int py = ty0 + std::clamp(static_cast<int>(s.ty * th), 0, th - 1);
 
         POINTER_TOUCH_INFO contact{};
         contact.pointerInfo.pointerType = PT_TOUCH;
@@ -413,11 +426,12 @@ public:
     }
 
     void set_abxy_letters(bool abxy_letters) override {
-        abxy_letters_ = abxy_letters;
+        abxy_letters_.store(abxy_letters, std::memory_order_relaxed);
     }
 
     void set_touch_target_rect(int x, int y, int width, int height) override {
         if (width > 0 && height > 0) {
+            std::lock_guard<std::mutex> tlk(touch_mu_);
             target_x_ = x;
             target_y_ = y;
             target_w_ = width;
@@ -443,10 +457,11 @@ private:
     XusbReport last_rep_{};
     bool have_last_rep_ = false;
 
-    bool abxy_letters_ = false;
+    std::atomic<bool> abxy_letters_{false};
     bool touch_ready_ = false;
     bool touch_down_ = false;
     int last_tx_ = 0, last_ty_ = 0;
+    std::mutex touch_mu_;
     int target_x_ = 0, target_y_ = 0, target_w_ = 0, target_h_ = 0;
 
     bool desktop_ready_ = false;

@@ -3,7 +3,9 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <memory>
+#include <thread>
 
 #include <QAction>
 #include <QCheckBox>
@@ -19,6 +21,7 @@
 #include <QSpinBox>
 #include <QSystemTrayIcon>
 #include <QTabWidget>
+#include <QTimer>
 
 #include "core/config.h"
 #include "core/ctrl_ipc.h"
@@ -36,6 +39,8 @@ public:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 
 private:
     QWidget* build_home_tab();
@@ -43,23 +48,30 @@ private:
     void setup_tray();
     void rebuild_profile_combo();
     void rebuild_tray_profiles();
+    void update_profile_delete_enabled();
 
     void load_ui_from_cfg();
     void sync_cfg_from_ui();
+    void schedule_save();
+    void flush_pending_save();
     void update_ui_enabled_states();
+    void update_telemetry_active();
     void refresh_audio_sources();
     void refresh_outputs();
+    void refresh_windows();
 
     void start_session(bool force_gamepad = false);
-    void stop_session();
+    void stop_session(const QString& final_status = {});
     void ensure_session_running();
     void apply_live_if_running();
+    void try_map_touch_step();
 
     void append_log(const QString& line);
     void on_status(const QString& st);
     void on_battery(const BatteryStatus& b);
     void on_telemetry(const TelemetrySample& s);
     void run_doctor();
+    void run_cleanup();
 
     Config cfg_;
     DesktopCapabilities caps_;
@@ -72,8 +84,19 @@ private:
     GyroMeter gyro_meter_;
     bool pad_connected_ = false;
     bool screen_is_off_ = false;
+    bool starting_ = false;
     bool quitting_ = false;
     bool loading_ui_ = false;
+    bool telemetry_active_ = false;
+    std::atomic<bool> doctor_running_{false};
+    std::thread doctor_thread_;
+    QTimer* save_timer_ = nullptr;
+    QTimer* touch_map_timer_ = nullptr;
+    std::string touch_dev_id_;
+    std::string target_touch_out_;
+    bool touch_session_enabled_ = false;
+    bool touch_mapped_ = false;
+    int touch_map_attempts_ = 0;
     QString tray_status_;
     QString tray_batt_;
 
@@ -84,11 +107,16 @@ private:
 
     // Home tab controls
     QComboBox* profile_box_ = nullptr;
+    QPushButton* del_prof_btn_ = nullptr;
     QRadioButton* mode_monitor_ = nullptr;
     QRadioButton* mode_window_ = nullptr;
     QRadioButton* mode_virtual_ = nullptr;
     QRadioButton* mode_native_ = nullptr;
     QRadioButton* mode_gamepad_ = nullptr;
+    QWidget* capture_out_row_ = nullptr;
+    QComboBox* capture_out_box_ = nullptr;
+    QWidget* window_row_ = nullptr;
+    QComboBox* window_box_ = nullptr;
 
     QCheckBox* remember_chk_ = nullptr;
     QCheckBox* hw_scale_chk_ = nullptr;
@@ -118,6 +146,7 @@ private:
     QPushButton* start_btn_ = nullptr;
     QPushButton* stop_btn_ = nullptr;
     QPushButton* doctor_btn_ = nullptr;
+    QPushButton* cleanup_btn_ = nullptr;
     QLabel* status_lbl_ = nullptr;
     QLabel* batt_lbl_ = nullptr;
     QSpinBox* bright_spin_ = nullptr;

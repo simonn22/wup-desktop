@@ -65,6 +65,10 @@ struct VideoCaptureConfig {
     bool remember_source = true;
     bool hw_scale = false;
     bool virtual_native = false;
+    // Optional notification when capture stream stops unexpectedly (EOS / window closed / error).
+    std::function<void(const std::string& reason)> on_ended;
+    // Optional notification when backend resolves the captured output name and desktop rect.
+    std::function<void(const std::string& name, int x, int y, int w, int h)> on_output_rect;
 };
 
 struct AudioCaptureConfig {

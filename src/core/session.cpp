@@ -77,14 +77,27 @@ void StreamSession::emit_status(const std::string& s) {
     if (cb_.on_status) cb_.on_status(s);
 }
 
+void StreamSession::configure_encoder_env(const Config& cfg) {
+    if (cfg.mode == "gamepad") return;
+    const int kbps = std::clamp(cfg.video_kbps, 2000, 15000);
+    const int crf = std::clamp(cfg.video_crf, 12, 30);
+    set_env_var("WUPSTREAM_KBPS", std::to_string(kbps));
+    set_env_var("WUPSTREAM_CRF", std::to_string(crf));
+}
+
 bool StreamSession::start(const SessionOptions& opts, SessionCallbacks callbacks) {
     if (running_.exchange(true)) return false;
+    if (worker_.joinable()) {
+        worker_.join();
+    }
     opts_ = opts;
     cb_ = std::move(callbacks);
     stop_req_.store(false);
     exit_code_.store(0);
     audio_ring_.reset();
     {
+        std::lock_guard<std::mutex> wlk(video_write_mu_);
+        write_buf_.assign(kFrameBytes, 0);
         std::lock_guard<std::mutex> lk(video_mu_);
         ready_buf_.assign(kFrameBytes, 0);
         have_frame_ = false;
@@ -114,16 +127,20 @@ void StreamSession::push_video_frame(const uint8_t* pixels, PixelFormat fmt, int
     bool rect_changed = false;
     TouchRect rect{};
     {
-        std::lock_guard<std::mutex> lk(video_mu_);
-        if (ready_buf_.size() != kFrameBytes) ready_buf_.resize(kFrameBytes);
-        std::memcpy(ready_buf_.data(), pixels, kFrameBytes);
-        ready_fmt_ = fmt;
-        have_frame_ = true;
-        if (src_w > 0 && src_h > 0 && (src_w != last_src_w_ || src_h != last_src_h_)) {
-            last_src_w_ = src_w;
-            last_src_h_ = src_h;
-            rect = compute_touch_rect(src_w, src_h);
-            rect_changed = true;
+        std::lock_guard<std::mutex> wlk(video_write_mu_);
+        if (write_buf_.size() != kFrameBytes) write_buf_.resize(kFrameBytes);
+        std::memcpy(write_buf_.data(), pixels, kFrameBytes);
+        {
+            std::lock_guard<std::mutex> lk(video_mu_);
+            write_buf_.swap(ready_buf_);
+            ready_fmt_ = fmt;
+            have_frame_ = true;
+            if (src_w > 0 && src_h > 0 && (src_w != last_src_w_ || src_h != last_src_h_)) {
+                last_src_w_ = src_w;
+                last_src_h_ = src_h;
+                rect = compute_touch_rect(src_w, src_h);
+                rect_changed = true;
+            }
         }
     }
     video_cv_.notify_one();
@@ -185,14 +202,6 @@ void StreamSession::run_loop() {
     const int input_hz = std::clamp(cfg.input_hz, 30, 250);
     const uint32_t desktop_mod = (cfg.desktop_key == "home") ? WUPSTREAM_HOME : WUPSTREAM_TV;
 
-    // Pass H.264 bitrate / CRF through libwupstream's environment parameters.
-    if (!no_video) {
-        const int kbps = std::clamp(cfg.video_kbps, 2000, 15000);
-        const int crf = std::clamp(cfg.video_crf, 12, 30);
-        set_env_var("WUPSTREAM_KBPS", std::to_string(kbps));
-        set_env_var("WUPSTREAM_CRF", std::to_string(crf));
-    }
-
     CtrlState ctrl;
     ctrl.stick_deadzone = static_cast<float>(std::clamp(cfg.stick_deadzone, 0.0, 0.9));
     ctrl.gyro_dps_per_unit = (cfg.gyro_scale > 1.0) ? static_cast<float>(1.0 / cfg.gyro_scale) : kDefaultGyroToDps;
@@ -241,7 +250,18 @@ void StreamSession::run_loop() {
             said_searching = true;
         }
         const char* ip_arg = opts_.target_ip.empty() ? nullptr : opts_.target_ip.c_str();
-        wupstream* pad = wupstream_open(ip_arg, reconnect ? 3000 : 30000, "WUP Desktop");
+        wupstream* pad = nullptr;
+        constexpr int kOpenSliceMs = 500;
+        const double search_deadline = reconnect ? 0.0 : (now_sec() + 30.0);
+        while (!stop_req_.load()) {
+            pad = wupstream_open(ip_arg, kOpenSliceMs, "WUP Desktop");
+            if (pad) break;
+            if (!reconnect && now_sec() >= search_deadline) break;
+        }
+        if (stop_req_.load()) {
+            if (pad) wupstream_close(pad);
+            break;
+        }
         if (!pad) {
             if (!reconnect) {
                 log_msg("No se encontro ningun GamePad en la red.");
@@ -252,6 +272,7 @@ void StreamSession::run_loop() {
             continue;
         }
         said_searching = false;
+        audio_ring_.reset();
         log_msg(sessions ? "GamePad reconectado." : "GamePad conectado.");
         emit_status("connected");
 
@@ -383,8 +404,14 @@ void StreamSession::run_loop() {
         }
 
         auto next_tick = SteadyClock::now();
+        bool input_lost = false;
+        bool audio_lost = false;
 
-        while (!stop_req_.load() && !video_failed.load() && wupstream_input(pad, &in) == 0) {
+        while (!stop_req_.load() && !video_failed.load()) {
+            if (wupstream_input(pad, &in) != 0) {
+                input_lost = true;
+                break;
+            }
             const auto cur_tp = SteadyClock::now();
             if (cur_tp - next_tick > std::chrono::milliseconds(100)) {
                 next_tick = cur_tp;
@@ -517,7 +544,7 @@ void StreamSession::run_loop() {
                     acc_raw = {0.0, 0.0, 0.0};
                 }
                 for (size_t i = 0; i < 3; ++i) {
-                    const double g = in.gyro[i] - bias[i];
+                    const double g = static_cast<double>(in.gyro[i]) - static_cast<double>(bias[i]);
                     acc_raw[i] += g * dt;
                     acc_deg[i] += g * ctrl.gyro_dps_per_unit * dt;
                 }
@@ -627,21 +654,21 @@ void StreamSession::run_loop() {
                 log_msg(buf);
             }
 
-            // Audio 59.94 Hz pacing
+            // Audio exact NTSC 60000/1001 Hz pacing (48000 / (60000/1001) == 800.8 frames/tick)
             if (audio_enabled_.load()) {
-                bool audio_err = false;
+                constexpr double kAudioTickSec = 1001.0 / 60000.0;
                 while (t >= next_audio_t) {
                     int16_t chunk[802 * 2];
                     const int n = audio_ring_.next_count();
                     audio_ring_.take(chunk, n);
                     if (wupstream_audio(pad, chunk, n)) {
-                        audio_err = true;
+                        audio_lost = true;
                         break;
                     }
-                    next_audio_t += 1.0 / 59.94;
-                    if (t - next_audio_t > 0.1) next_audio_t = t + 1.0 / 59.94;
+                    next_audio_t += kAudioTickSec;
+                    if (t - next_audio_t > 0.1) next_audio_t = t + kAudioTickSec;
                 }
-                if (audio_err) break;
+                if (audio_lost) break;
                 if (opts_.debug_audio && t - audio_report >= 5.0) {
                     audio_report = t;
                     const auto st = audio_ring_.stats();
@@ -672,11 +699,16 @@ void StreamSession::run_loop() {
             if (desk_on) desk.set_mouse_mode(false);
             if (cb_.on_mouse_mode) cb_.on_mouse_mode(false);
         }
-        if (dctx.off) {
-            wupstream_backlight(pad, dctx.backlight, 0);
+        const bool link_dead = video_failed.load() || input_lost || audio_lost;
+        if (!link_dead) {
+            if (dctx.off) {
+                wupstream_backlight(pad, dctx.backlight, 0);
+                dctx.off = false;
+            }
+            if (last_rumble) wupstream_rumble(pad, 0);
+        } else {
             dctx.off = false;
         }
-        if (last_rumble) wupstream_rumble(pad, 0);
         if (use_input) {
             PadState idle{};
             idle.accel = last_st.accel;

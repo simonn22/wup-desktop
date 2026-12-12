@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
+
+static_assert(std::endian::native == std::endian::little, "DsuServer requires little-endian host");
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -100,6 +103,11 @@ struct DsuServer::Impl {
     uint64_t last_poll_us = 0;
 
     void poll_requests(uint64_t now_us) {
+        for (auto& c : clients) {
+            if (c.used && now_us > c.last_us && (now_us - c.last_us) > kClientTimeoutUs) {
+                c.used = false;
+            }
+        }
         uint8_t buf[256];
         for (;;) {
             sockaddr_in from{};
@@ -108,6 +116,19 @@ struct DsuServer::Impl {
                                     reinterpret_cast<sockaddr*>(&from), &fl);
             if (n <= 0) break;
             if (n < 20 || std::memcmp(buf, "DSUC", 4) != 0) continue;
+
+            uint16_t payload_len = 0;
+            uint32_t rx_crc = 0;
+            std::memcpy(&payload_len, buf + 6, 2);
+            std::memcpy(&rx_crc, buf + 8, 4);
+            const size_t total_len = 16u + static_cast<size_t>(payload_len);
+            if (total_len > static_cast<size_t>(n) || total_len < 20u) continue;
+            if (rx_crc != 0) {
+                uint8_t zero[4] = {0, 0, 0, 0};
+                std::memcpy(buf + 8, zero, 4);
+                const uint32_t calc_crc = DsuServer::crc32(buf, total_len);
+                if (calc_crc != rx_crc) continue;
+            }
 
             uint32_t type = 0;
             std::memcpy(&type, buf + 16, 4);

@@ -58,6 +58,7 @@ QJsonObject to_json(const Config& c) {
     o["accel_map"] = QString::fromStdString(c.accel_map);
     o["gyro_flip"] = QString::fromStdString(c.gyro_flip);
     o["accel_flip"] = QString::fromStdString(c.accel_flip);
+    o["capture_output"] = QString::fromStdString(c.capture_output);
     o["touch_output"] = QString::fromStdString(c.touch_output);
     return o;
 }
@@ -109,6 +110,7 @@ void apply_json_obj(Config& c, const QJsonObject& o) {
     get_str("accel_map", c.accel_map);
     get_str("gyro_flip", c.gyro_flip);
     get_str("accel_flip", c.accel_flip);
+    get_str("capture_output", c.capture_output);
     get_str("touch_output", c.touch_output);
 }
 
@@ -353,7 +355,7 @@ bool delete_profile(const std::string& name, const std::string& profiles_dir) {
 
 std::vector<std::string> live_config_commands(const Config& cfg) {
     std::vector<std::string> cmds;
-    cmds.push_back("stick-deadzone " + fmt_g(std::clamp(cfg.stick_deadzone, 0.0, 0.5)));
+    cmds.push_back("stick-deadzone " + fmt_g(std::clamp(cfg.stick_deadzone, 0.0, 0.9)));
     cmds.push_back("gyro-deadzone " + fmt_g(std::max(0.0, cfg.gyro_deadzone)));
     cmds.push_back(std::string("abxy-letters ") + (cfg.abxy_letters ? "1" : "0"));
     cmds.push_back("rumble-strength " + std::to_string(std::clamp(cfg.rumble_strength, 0, 100)));

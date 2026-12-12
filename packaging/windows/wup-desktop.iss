@@ -85,7 +85,8 @@ Filename: "{app}\drivers\vigem\ViGEmBus_Setup.exe"; Parameters: "/quiet /noresta
 ; 2. Install signed Virtual Display Driver (VirtualDrivers/Virtual-Display-Driver)
 Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\drivers\install-vdd.ps1"" -DriverDir ""{app}\drivers\vdd"""; StatusMsg: "Instalando driver de monitor virtual 854x480..."; Flags: runhidden waituntilterminated; Components: vdd
 
-; 3. Add Windows Defender Firewall rule for GamePad UDP traffic
+; 3. Add Windows Defender Firewall rule for GamePad UDP traffic (remove any prior rule first to avoid duplicates)
+Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""WUP Desktop (Wii U GamePad)"""; Flags: runhidden waituntilterminated; Tasks: firewall
 Filename: "netsh.exe"; Parameters: "advfirewall firewall add rule name=""WUP Desktop (Wii U GamePad)"" dir=in action=allow program=""{app}\wup-desktop.exe"" protocol=UDP enable=yes"; StatusMsg: "Configurando regla de Firewall..."; Flags: runhidden waituntilterminated; Tasks: firewall
 
 ; 4. Optional launch after install

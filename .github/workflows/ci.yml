@@ -5,6 +5,9 @@ on:
   push:
   pull_request:
 
+env:
+  WUP_HOMEBREW_REF: 5252e7d0ba365ae93d19746c66f27902ba5fbd1c
+
 jobs:
   linux:
     name: Linux (C++20 / Qt 6)
@@ -22,7 +25,8 @@ jobs:
 
       - name: Build libwupstream (with patched x264)
         run: |
-          git clone --depth 1 https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git clone https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git -C .deps/wup-homebrew checkout -q "$WUP_HOMEBREW_REF"
           (cd .deps/wup-homebrew/libwupstream && sh build.sh)
 
       - name: Configure and build WUP Desktop
@@ -32,6 +36,35 @@ jobs:
 
       - name: Run unit tests (CTest)
         run: ctest --test-dir build-linux --output-on-failure
+
+      - name: Verify GUI i18n coverage
+        run: |
+          python3 - <<'PY'
+          import re, pathlib, sys
+          i18n_src = pathlib.Path("src/gui/i18n.cpp").read_text()
+          missing = []
+          for p in sorted(pathlib.Path("src/gui").glob("*.cpp")):
+              if p.name == "i18n.cpp": continue
+              txt = p.read_text()
+              for m in re.finditer(r'i18n::tr\(\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\)', txt):
+                  lit = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1)))
+                  if lit not in i18n_src:
+                      missing.append((p.name, lit))
+          if missing:
+              for fn, k in missing:
+                  print(f"Missing i18n key in {fn}: {k!r}", file=sys.stderr)
+              sys.exit(1)
+          print("All GUI i18n keys verified.")
+          PY
+
+      - name: Build and run unit tests with ASan + UBSan
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DWUP_BUILD_PLATFORM=ON -DWUP_BUILD_GUI=OFF -DWUP_BUILD_TESTS=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-asan --target test_wup_core test_linux_desktop
+          ctest --test-dir build-asan --output-on-failure
 
       - name: Protocol v3 end-to-end smoke test (fake_gamepad)
         run: |
@@ -79,7 +112,8 @@ jobs:
 
       - name: Build libwupstream (Windows UCRT64 + patched x264)
         run: |
-          git clone --depth 1 https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git clone https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git -C .deps/wup-homebrew checkout -q "$WUP_HOMEBREW_REF"
           (cd .deps/wup-homebrew/libwupstream && sh build.sh)
 
       - name: Configure and build WUP Desktop (Windows)

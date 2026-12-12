@@ -41,7 +41,7 @@ if ($vigemDll) {
     Copy-Item -Force $vigemDll.FullName (Join-Path $AppStage "ViGEmClient.dll")
     Write-Host "Bundled ViGEmClient.dll from $($vigemDll.FullName)"
 } else {
-    Write-Warning "ViGEmClient.dll was not found!"
+    throw "ViGEmClient.dll was not found in $BuildDir or .deps\ViGEmClient\build; aborting installer build."
 }
 
 # 2. Deploy Qt 6 runtime DLLs and platform plugin
@@ -86,20 +86,17 @@ if (-not $SkipDownloadDrivers) {
     Invoke-WebRequest -Uri $vigemUrl -OutFile (Join-Path $VigemStage "ViGEmBus_Setup.exe")
 
     # VirtualDrivers/Virtual-Display-Driver (MIT, SignPath-signed driver-only x64 zip)
-    try {
-        $headers = @{ "User-Agent" = "wup-desktop-ci" }
-        if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
-        $vddRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest" -Headers $headers
-        $asset = $vddRelease.assets | Where-Object { $_.name -match "Driver.*x64.*\.zip$" -or $_.name -match "x64.*\.zip$" } | Select-Object -First 1
-        if ($asset) {
-            Write-Host "Downloading Virtual Display Driver: $($asset.name)"
-            $vddZip = Join-Path $env:TEMP "vdd-x64.zip"
-            Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $vddZip
-            Expand-Archive -Path $vddZip -DestinationPath $VddStage -Force
-        }
-    } catch {
-        Write-Warning "Could not fetch Virtual-Display-Driver release asset: $_"
+    $headers = @{ "User-Agent" = "wup-desktop-ci" }
+    if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $env:GH_TOKEN" }
+    $vddRelease = Invoke-RestMethod -Uri "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest" -Headers $headers
+    $asset = $vddRelease.assets | Where-Object { $_.name -match "Driver.*x64.*\.zip$" -or $_.name -match "x64.*\.zip$" } | Select-Object -First 1
+    if (-not $asset) {
+        throw "Could not locate x64 driver zip asset in Virtual-Display-Driver latest release."
     }
+    Write-Host "Downloading Virtual Display Driver: $($asset.name)"
+    $vddZip = Join-Path $env:TEMP "vdd-x64.zip"
+    Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $vddZip
+    Expand-Archive -Path $vddZip -DestinationPath $VddStage -Force
 }
 
 # 5. Build Inno Setup installer if ISCC.exe is installed

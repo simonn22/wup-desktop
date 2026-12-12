@@ -176,6 +176,23 @@ const std::unordered_map<std::string, const char*>& en_table() {
          "Gamepad only + headphones (screen off + Xbox + exclusive audio)"},
         {"Segunda pantalla / Escritorio (monitor virtual + táctil + controles)",
          "Second screen / Desktop (virtual monitor + touch + desktop controls)"},
+        {"Eje %1", "Axis %1"},
+        {"Perfil cargado: %1", "Profile loaded: %1"},
+        {"Perfil guardado: %1", "Profile saved: %1"},
+        {"Escala: %1 (%2)", "Scale: %1 (%2)"},
+        {"Borrar perfil", "Delete profile"},
+        {"¿Seguro que quieres borrar el perfil «%1»?", "Are you sure you want to delete the profile “%1”?"},
+        {"Limpiar restos", "Clean leftovers"},
+        {"Monitor a capturar:", "Monitor to capture:"},
+        {"Ventana a capturar:", "Window to capture:"},
+        {"(Monitor principal / portal)", "(Primary monitor / portal)"},
+        {"(Ventana activa / elegir)", "(Active window / pick)"},
+        {"Listo\nGiroscopio: %1 (invertir: %2) · Escala: %3\nAcelerómetro: %4 (invertir: %5)\nError: %6 g",
+         "Ready\nGyroscope: %1 (flip: %2) · Scale: %3\nAccelerometer: %4 (flip: %5)\nError: %6 g"},
+        {"No se pudieron capturar suficientes datos de movimiento.",
+         "Could not capture enough motion data."},
+        {"Iniciando captura…", "Starting capture…"},
+        {"Captura de vídeo detenida: %1", "Video capture stopped: %1"},
     };
     return kEn;
 }

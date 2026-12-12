@@ -8,7 +8,7 @@ set(CMAKE_AUTOMOC ON)
 
 option(WUP_BUILD_GUI "Build Qt 6 Widgets GUI" ON)
 option(WUP_BUILD_TESTS "Build unit tests" ON)
-option(WUP_BUILD_PLATFORM "Build OS platform backend and executables" OFF)
+option(WUP_BUILD_PLATFORM "Build OS platform backend and executables" ON)
 
 # Locate libwupstream (from wup-homebrew)
 set(WUP_HOMEBREW_DIR "" CACHE PATH "Path to wup-homebrew repository containing libwupstream")

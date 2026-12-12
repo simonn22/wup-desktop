@@ -49,7 +49,8 @@ bool is_virtual_display_string(const std::string& s) {
     return l.find("virtual display") != std::string::npos ||
            l.find("mttvdd") != std::string::npos ||
            l.find("sudovda") != std::string::npos ||
-           l.find("idd") != std::string::npos;
+           l.find("iddsampledriver") != std::string::npos ||
+           l.find("virtualdisplaydriver") != std::string::npos;
 }
 
 } // namespace
@@ -58,6 +59,7 @@ std::string find_windows_virtual_display_device() {
     DISPLAY_DEVICEW dd{};
     dd.cb = sizeof(dd);
     for (DWORD i = 0; EnumDisplayDevicesW(nullptr, i, &dd, 0); ++i) {
+        if ((dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0) continue;
         const std::string dev_str = wide_to_utf8(dd.DeviceString);
         const std::string dev_id = wide_to_utf8(dd.DeviceID);
         if (is_virtual_display_string(dev_str) || is_virtual_display_string(dev_id)) {
@@ -133,7 +135,8 @@ public:
 
     std::vector<AudioSourceInfo> list_audio_sources() override {
         std::vector<AudioSourceInfo> out;
-        const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const HRESULT com_hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool need_uninit = (com_hr == S_OK || com_hr == S_FALSE);
         IMMDeviceEnumerator* enumerator = nullptr;
         if (SUCCEEDED(CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL,
                                        IID_IMMDeviceEnumerator, reinterpret_cast<void**>(&enumerator)))) {
@@ -168,7 +171,7 @@ public:
             }
             enumerator->Release();
         }
-        if (SUCCEEDED(com_hr)) CoUninitialize();
+        if (need_uninit) CoUninitialize();
         return out;
     }
 

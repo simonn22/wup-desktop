@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 simonn22
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <QCoreApplication>
+#include <QLocalSocket>
 #include <QTemporaryDir>
 
 #include "core/audiopipe.h"
 #include "core/config.h"
+#include "core/ctrl_ipc.h"
 #include "core/ctrl_state.h"
 #include "core/default_image.h"
 #include "core/desktop_ctrl.h"
@@ -20,6 +24,7 @@
 #include "core/motion_check.h"
 #include "core/padmap.h"
 #include "core/rumble.h"
+#include "core/session.h"
 
 namespace {
 
@@ -225,6 +230,15 @@ void test_padmap_and_touch_rect() {
     s.ty = 0.5f;
     wup::pad_apply_touch_rect(s, r4_3);
     CHECK(s.touching && std::fabs(s.tx - 0.5f) < 1e-4f);
+
+    // Deadzone edge cases: dz >= 1.0 must not NaN/div0; dz == 0 must clamp sticks to [-1, 1]
+    float sx = 1.5f, sy = -1.2f;
+    wup::apply_deadzone(sx, sy, 0.0f);
+    CHECK(sx == 1.0f && sy == -1.0f);
+
+    sx = 0.5f; sy = 0.5f;
+    wup::apply_deadzone(sx, sy, 1.5f);
+    CHECK(std::isfinite(sx) && std::isfinite(sy) && sx == 0.0f && sy == 0.0f);
 }
 
 void test_config_profiles_and_gyrometer() {
@@ -249,6 +263,13 @@ void test_config_profiles_and_gyrometer() {
 
     wup::Config reloaded = wup::Config::load(cfg_path, def_path);
     CHECK(reloaded.mode == "virtual" && reloaded.abxy_letters);
+
+    // live_config_commands preserves stick_deadzone up to 0.9
+    reloaded.stick_deadzone = 0.7;
+    const auto live_cmds = wup::live_config_commands(reloaded);
+    wup::CtrlState cst;
+    for (const auto& cmd : live_cmds) wup::ctrl_apply_line(cst, cmd);
+    CHECK(std::fabs(cst.stick_deadzone - 0.7f) < 1e-4f);
 
     // Profiles + built-in presets
     const std::string slug = wup::save_profile("Mi Juego!", reloaded, prof_dir);
@@ -300,8 +321,107 @@ void test_dsu_roundtrip() {
         CHECK(std::fabs(sample->accel.y - (-1.0)) < 1e-4);
         CHECK(std::fabs(sample->gyro.x - 12.5) < 1e-4);
     }
+
+    // Push multiple packets and verify drain() clears queued packets cleanly
+    for (int i = 0; i < 5; ++i) {
+        srv.poll_and_send(st, 1040000ull + static_cast<uint64_t>(i) * 16000ull, true);
+    }
+    cli.drain();
+    // Next send should still arrive normally
+    st.gyro[0] = 42.0f;
+    srv.poll_and_send(st, 1200000ull, true);
+    auto fresh = cli.read();
+    CHECK(fresh.has_value() && std::fabs(fresh->gyro.x - 42.0) < 1e-3);
+
     cli.close();
     srv.stop();
+}
+
+void test_ctrl_ipc_fragmented() {
+    const std::string ep = "wup-desktop-test-ipc-" + std::to_string(QCoreApplication::applicationPid());
+    wup::CtrlIpcServer srv;
+    wup::CtrlState st;
+    CHECK(srv.start(ep, [&](const std::string& cmd) {
+        wup::ctrl_apply_lines(st, cmd);
+    }));
+
+    // Send a fragmented multi-line command split mid-line across two writes
+    QLocalSocket sock;
+    sock.connectToServer(QString::fromStdString(ep), QIODevice::WriteOnly);
+    CHECK(sock.waitForConnected(500));
+    const char* part1 = "rumble-str";
+    const char* part2 = "ength 42\nabxy-letters 1\n";
+    sock.write(part1, static_cast<qint64>(std::strlen(part1)));
+    sock.flush();
+    for (int i = 0; i < 10; ++i) {
+        QCoreApplication::processEvents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    sock.write(part2, static_cast<qint64>(std::strlen(part2)));
+    sock.flush();
+    sock.waitForBytesWritten(500);
+    sock.disconnectFromServer();
+
+    for (int i = 0; i < 30; ++i) {
+        QCoreApplication::processEvents();
+        if (st.rumble_strength == 42 && st.abxy_letters) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(st.rumble_strength == 42);
+    CHECK(st.abxy_letters);
+
+    // Also test static helper with single command without trailing newline
+    CHECK(wup::CtrlIpcServer::send_command("backlight 6", ep));
+    for (int i = 0; i < 30; ++i) {
+        QCoreApplication::processEvents();
+        if (st.req_backlight == 6) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(st.req_backlight == 6);
+    srv.stop();
+}
+
+class MockVirtualInput final : public wup::IVirtualInput {
+public:
+    bool init(bool, bool, wup::LogCallback) override { return true; }
+    void close() override {}
+    bool enable_desktop_controls(wup::LogCallback) override { return true; }
+    void update_gamepad(const wup::PadState&) override {}
+    void update_touch(const wup::PadState&) override {}
+    void tap_desktop_action(wup::DesktopAction) override {}
+    void update_mouse(const wup::PadState&, double) override {}
+    void release_mouse() override {}
+    int poll_rumble(long long) override { return 0; }
+    void set_rumble_strength(int) override {}
+    void set_abxy_letters(bool) override {}
+};
+
+void test_session_lifecycle() {
+    wup::StreamSession sess(std::make_unique<MockVirtualInput>());
+    wup::SessionOptions opts;
+    opts.config.mode = "monitor";
+    opts.config.reconnect = false; // Previously blocked stop() for up to 30 seconds
+    opts.target_ip = "127.0.0.1";
+    opts.dsu_port = 26771;
+
+    wup::StreamSession::configure_encoder_env(opts.config);
+    CHECK(sess.start(opts, {}));
+
+    std::vector<uint8_t> frame(wup::kFrameBytes, 0x7F);
+    sess.push_video_frame(frame.data(), wup::PixelFormat::BGRA, 1920, 1080);
+    sess.apply_live_config(opts.config);
+
+    const auto t0 = std::chrono::steady_clock::now();
+    sess.stop();
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - t0).count();
+    CHECK(elapsed_ms < 2500);
+    CHECK(!sess.is_running());
+
+    // Restarting the same StreamSession must not std::terminate
+    CHECK(sess.start(opts, {}));
+    sess.stop();
+    CHECK(!sess.is_running());
 }
 
 void test_default_image() {
@@ -327,6 +447,8 @@ int main(int argc, char** argv) {
     test_padmap_and_touch_rect();
     test_config_profiles_and_gyrometer();
     test_dsu_roundtrip();
+    test_ctrl_ipc_fragmented();
+    test_session_lifecycle();
     test_default_image();
     test_motion_selftest();
 

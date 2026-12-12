@@ -51,6 +51,10 @@ public:
     StreamSession(const StreamSession&) = delete;
     StreamSession& operator=(const StreamSession&) = delete;
 
+    // Configures libwupstream encoder environment variables. Call on the main thread
+    // before spawning worker/capture threads (POSIX setenv is not thread-safe).
+    static void configure_encoder_env(const Config& cfg);
+
     // Starts the session worker thread. Returns false if already running.
     bool start(const SessionOptions& opts, SessionCallbacks callbacks);
 
@@ -91,7 +95,9 @@ private:
     std::atomic<int> exit_code_{0};
     std::thread worker_;
 
-    // Video double-buffer synchronization
+    // Video triple-buffer synchronization (write_buf_ filled outside video_mu_)
+    std::mutex video_write_mu_;
+    std::vector<uint8_t> write_buf_;
     std::mutex video_mu_;
     std::condition_variable video_cv_;
     std::vector<uint8_t> ready_buf_;

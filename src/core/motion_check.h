@@ -95,6 +95,7 @@ public:
 
     bool is_open() const noexcept;
     void subscribe();
+    void drain();
     std::optional<DsuMotionSample> read();
     void close();
 

@@ -26,11 +26,12 @@ struct BtnDraw {
     uint32_t mask;
 };
 
-constexpr std::array<BtnDraw, 17> kPadButtons = {{
+constexpr std::array<BtnDraw, 18> kPadButtons = {{
     {"↑", 0x0200}, {"↓", 0x0100}, {"←", 0x0800}, {"→", 0x0400},
     {"A", 0x8000}, {"B", 0x4000}, {"X", 0x2000}, {"Y", 0x1000},
     {"L", 0x0020}, {"R", 0x0010}, {"ZL", 0x0080}, {"ZR", 0x0040},
-    {"+", 0x0008}, {"−", 0x0004}, {"HOME", 0x0002}, {"L3", 0x10000}, {"R3", 0x20000},
+    {"+", 0x0008}, {"−", 0x0004}, {"HOME", 0x0002}, {"TV", 0x40000},
+    {"L3", 0x10000}, {"R3", 0x20000},
 }};
 
 } // namespace
