@@ -1,36 +1,49 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 simonn22
-# Uso: sh build.sh   (desde la carpeta wup-desktop)
+# Uso: sh build.sh [--desktop-entry]   (desde la carpeta wup-desktop)
 set -e
 cd "$(dirname "$0")"
 HERE=$(pwd)
 
-# Dependencias (Fedora):
-#   sudo dnf install gcc make git nasm python3-gobject gstreamer1-plugins-base \
-#        gstreamer1-plugins-good pipewire-gstreamer xdg-desktop-portal-kde kscreen krfb \
-#        python3-pyside6          # <- solo para la interfaz grafica (o: pip install --user PySide6)
+if [ "${1:-}" != "--desktop-entry" ]; then
+    WUP_HOMEBREW_URL=${WUP_HOMEBREW_URL:-https://github.com/ravensclawx/wup-homebrew}
+    WUP_HOMEBREW_REF=${WUP_HOMEBREW_REF:-}
+    if [ -z "$WUP_HOMEBREW" ]; then
+        if [ -d .deps/wup-homebrew ]; then
+            WUP_HOMEBREW=.deps/wup-homebrew
+        elif [ -d ../wup-homebrew ]; then
+            WUP_HOMEBREW=../wup-homebrew
+        elif [ -d ../wup-homebrew-main ]; then
+            WUP_HOMEBREW=../wup-homebrew-main
+        else
+            WUP_HOMEBREW=.deps/wup-homebrew
+        fi
+    fi
+    if [ ! -d "$WUP_HOMEBREW" ]; then
+        mkdir -p "$(dirname "$WUP_HOMEBREW")"
+        if [ -n "$WUP_HOMEBREW_REF" ]; then
+            git clone "$WUP_HOMEBREW_URL" "$WUP_HOMEBREW"
+            git -C "$WUP_HOMEBREW" checkout -q "$WUP_HOMEBREW_REF"
+        else
+            git clone --depth 1 "$WUP_HOMEBREW_URL" "$WUP_HOMEBREW"
+        fi
+    fi
 
-# Version de wup-stream con la que se ha desarrollado y probado este proyecto
-# (commit "WUP Stream 1.0.2"). Para otra:  WUP_STREAM_REF=<commit|etiqueta|rama> sh build.sh
-WUP_STREAM_URL=${WUP_STREAM_URL:-https://github.com/ravensclawx/wup-stream}
-WUP_STREAM_REF=${WUP_STREAM_REF:-790aef47a28146f01a535ab1afdc7990ddcb2dfb}
-if [ ! -d ../wup-stream ]; then
-    git clone "$WUP_STREAM_URL" ../wup-stream
-    git -C ../wup-stream checkout -q "$WUP_STREAM_REF"
+    WUP_LIB="$WUP_HOMEBREW/libwupstream"
+    [ -f "$WUP_LIB/wupstream.h" ] || { echo "No encuentro wupstream.h en $WUP_LIB"; exit 1; }
+    [ -f "$WUP_LIB/build/libwupstream.a" ] || (cd "$WUP_LIB" && sh build.sh)
+
+    GEN=""
+    command -v ninja >/dev/null 2>&1 && GEN="-G Ninja"
+    cmake -S . -B build-linux $GEN -DCMAKE_BUILD_TYPE=Release \
+        -DWUP_HOMEBREW_DIR="$WUP_HOMEBREW" \
+        -DWUP_BUILD_PLATFORM=ON -DWUP_BUILD_GUI=ON -DWUP_BUILD_TESTS=ON
+    cmake --build build-linux
+elif [ ! -x build-linux/wup-desktop ]; then
+    echo "No encuentro build-linux/wup-desktop. Ejecuta primero: sh build.sh"
+    exit 1
 fi
-[ -f ../wup-stream/build/host/libwupstream.a ] || (cd ../wup-stream && sh host/build.sh)
-
-HDR=$(find ../wup-stream/host -name wupstream.h | head -n1)
-[ -n "$HDR" ] || { echo "No encuentro wupstream.h en ../wup-stream/host"; exit 1; }
-
-mkdir -p build
-CFLAGS=${CFLAGS:--O3 -flto -Wall -Wextra}
-gcc $CFLAGS -o build/desktop2pad backend/desktop2pad.c backend/inputs.c \
-    -Ibackend -I"$(dirname "$HDR")" \
-    -L../wup-stream/build/host -lwupstream -lpthread -lm
-
-chmod +x bin/wup-desktop bin/wup-desktop-gui bin/wup-motion-check
 
 # Entrada en el menu de aplicaciones para abrir la GUI
 APPS="$HOME/.local/share/applications"
@@ -40,17 +53,17 @@ cat > "$APPS/wup-desktop.desktop" <<DESK
 Type=Application
 Name=WUP Desktop
 Comment=Escritorio y mando para el GamePad de Wii U
-Exec=python3 $HERE/bin/wup-desktop-gui
+Exec=$HERE/build-linux/wup-desktop --gui
 Icon=input-gaming
 Terminal=false
 Categories=Utility;Game;
 DESK
 
 echo "Listo."
-echo "  Interfaz grafica:  ./bin/wup-desktop-gui   (o 'WUP Desktop' en el menu de aplicaciones)"
-echo "  Terminal:          ./bin/wup-desktop [--virtual | --gamepad-only]"
+echo "  Interfaz grafica:  ./build-linux/wup-desktop          (o 'WUP Desktop' en el menu de aplicaciones)"
+echo "  Terminal:          ./build-linux/wup-desktop --virtual | --gamepad-only | --doctor"
 echo
-echo "Para el mando y el tactil virtuales (una sola vez):"
+echo "Para el mando y el tactil virtuales en Linux (una sola vez):"
 echo "  sudo cp config/99-wup-uinput.rules /etc/udev/rules.d/"
 echo "  echo uinput | sudo tee /etc/modules-load.d/uinput.conf"
 echo "  sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger"

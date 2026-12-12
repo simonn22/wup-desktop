@@ -1,0 +1,29 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "linux-release",
+      "displayName": "Linux Release (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-linux",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "WUP_BUILD_PLATFORM": "ON",
+        "WUP_BUILD_GUI": "ON",
+        "WUP_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "windows-mingw-release",
+      "displayName": "Windows MSYS2 UCRT64 Release (Ninja)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-windows",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "WUP_BUILD_PLATFORM": "ON",
+        "WUP_BUILD_GUI": "ON",
+        "WUP_BUILD_TESTS": "ON"
+      }
+    }
+  ]
+}

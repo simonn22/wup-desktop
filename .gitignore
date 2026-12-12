@@ -1,5 +1,8 @@
-# binario compilado (se genera con: sh build.sh)
+# binario compilado (se genera con: sh build.sh o cmake)
 /build/
+/build-*/
+/dist/
+/.deps/
 /desktop2pad
 
 # Python

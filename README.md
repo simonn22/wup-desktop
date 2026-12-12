@@ -1,55 +1,54 @@
-# WUP Desktop
+# WUP Desktop (C++20 / Qt 6)
 
-🇬🇧 English · 🇪🇸 [Versión en español](README.es.md)
+🇪🇸 [Versión en español](README.es.md) · 🇬🇧 English
 
-Use a **Wii U GamePad as a second screen and as a PC controller** on Linux (KDE Plasma / Wayland).
-It is built on [wup-stream](https://github.com/ravensclawx/wup-stream), which handles the GamePad
-protocol (H.264 video, audio and sensor reading).
+Use a **Wii U GamePad as a second screen and PC controller** on **Linux (Wayland & X11)** and **Windows 10/11**.
+Built in **C++20 + Qt 6** on top of `libwupstream` from [wup-homebrew](https://github.com/ravensclawx/wup-homebrew) as a single native binary with zero Python dependencies and in-memory video/audio delivery.
 
-- **Screen:** send a monitor, a window or an 854×480 virtual monitor to the GamePad.
-- **Virtual gamepad:** buttons, sticks and rumble as a controller for games and emulators.
-- **Virtual touch:** the GamePad screen as a touch screen for the desktop.
-- **Gyroscope and accelerometer over DSU** (`127.0.0.1:26760`), the Cemuhook protocol that Cemu understands.
-- **Audio** from the PC to the GamePad, optionally through a virtual "WUP GamePad" output.
-- **Automatic reconnection** if the GamePad drops, without losing the virtual gamepad.
-- **Desktop controls** from the GamePad: volume, launcher, media keys, screenshot.
-- **"Gamepad only" mode**, with no screen capture (and with the GamePad screen backlight switchable off).
-- **`bin/wup-motion-check`**: a tool that measures how motion comes out over DSU and works out the axis settings.
+- **Display:** real monitor, specific window, or 854×480 virtual monitor (Wayland Portal/PipeWire, X11, or DXGI/D3D11 + Virtual Display Driver on Windows).
+- **Virtual gamepad:** buttons, sticks, and software PWM rumble (`/dev/uinput` on Linux, **ViGEmBus** on Windows).
+- **Virtual touchscreen:** desktop touch input (`/dev/uinput` + automatic display mapping on Linux; Windows Touch Injection on Windows).
+- **Gyroscope & accelerometer over DSU** (`127.0.0.1:26760`), compatible with Cemu.
+- **Audio** from PC to GamePad (PipeWire/PulseAudio with optional virtual sink on Linux; WASAPI Loopback on Windows).
+- **Auto-reconnect**, **desktop controls** (volume, launcher, media, brightness, screen toggle, mouse mode), and **motion calibration** (`--motion-check`).
+- **Bilingual GUI (Spanish / English)**.
 
-> Unofficial project, not affiliated with Nintendo. "Wii U" and "GamePad" are Nintendo trademarks.
-> This repository contains no Nintendo code, firmware or keys. You need your own console with homebrew
-> and the **WUP Stream** app from wup-stream installed on it (see its README).
+> Unofficial project, not affiliated with Nintendo. Requires your own Wii U GamePad running [wup-homebrew](https://github.com/ravensclawx/wup-homebrew) (**Stream**).
 
-## Requirements
+## Windows 10/11 Installation (all-in-one installer)
 
-- A Wii U with homebrew and the WUP Stream app open, on the same network as the PC.
-- Linux with **KDE Plasma on Wayland** (developed and tested on Fedora).
-- To build: `gcc`, `make`, `git`, `nasm`.
-- To run: `python3-gobject`, `gstreamer1-plugins-base`, `gstreamer1-plugins-good`, `pipewire-gstreamer`,
-  `xdg-desktop-portal-kde`, `kscreen` and `krfb` (the latter only for `--virtual-native`).
-- Optional: `python3-pyside6` for the graphical interface, `pactl` (`pipewire-pulseaudio` /
-  `pulseaudio-utils`) for the virtual audio output, and `setpriv` (util-linux) so that `krfb` always dies with
-  the program.
+Download and run `wup-desktop-<version>-windows-x64-setup.exe` from [GitHub Releases](https://github.com/simonn22/wup-desktop/releases). Everything is bundled and installed automatically (no manual dependencies required):
+
+- `wup-desktop.exe` + Qt 6 and C++ runtime DLLs.
+- **ViGEmBus** virtual Xbox 360 gamepad driver + `ViGEmClient.dll`.
+- Signed **Virtual Display Driver** (854×480 virtual monitor for `--virtual`).
+- **Windows Defender Firewall** UDP rule for Wii U GamePad traffic.
+
+### Building on Windows from source (MSYS2 UCRT64)
 
 ```sh
-# Fedora
-sudo dnf install gcc make git nasm python3-gobject gstreamer1-plugins-base gstreamer1-plugins-good \
-     pipewire-gstreamer xdg-desktop-portal-kde kscreen krfb python3-pyside6
+pacman -S --needed git make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake \
+  mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-qt6-base
+git clone --depth 1 https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+(cd .deps/wup-homebrew/libwupstream && sh build.sh)
+cmake --preset windows-mingw-release
+cmake --build build-windows
+ctest --test-dir build-windows --output-on-failure
 ```
 
-## Installation
+Build the all-in-one installer (requires Inno Setup 6):
+
+```powershell
+.\packaging\windows\bundle-windows.ps1 -Version 2.0.0
+```
+
+## Building on Linux
 
 ```sh
-git clone https://github.com/simonn22/wup-desktop
-cd wup-desktop
 sh build.sh
 ```
 
-`build.sh` downloads and builds `wup-stream` into `../wup-stream` (at the version this project was tested
-with; for another one: `WUP_STREAM_REF=<commit|tag> sh build.sh`), compiles `desktop2pad` and creates a
-"WUP Desktop" entry in the application menu.
-
-For the virtual gamepad and touch screen (once only):
+One-time `uinput` setup for virtual gamepad & touch:
 
 ```sh
 sudo cp config/99-wup-uinput.rules /etc/udev/rules.d/
@@ -57,127 +56,17 @@ echo uinput | sudo tee /etc/modules-load.d/uinput.conf
 sudo modprobe uinput && sudo udevadm control --reload && sudo udevadm trigger
 ```
 
-> If you update the code, run `sh build.sh` again: the launcher warns you when the binary is older than the
-> sources.
-
-## Usage
-
-Open WUP Stream on the console and run:
+## Usage & Tests
 
 ```sh
-./bin/wup-desktop-gui                 # graphical interface
-./bin/wup-desktop                     # real monitor (the KDE portal asks which one)
-./bin/wup-desktop --virtual           # KDE virtual monitor
-./bin/wup-desktop --window            # a specific window
-./bin/wup-desktop --gamepad-only --image background.png   # gamepad only, with a still image on the GamePad
-./bin/wup-desktop --gamepad-only --screen-off             # gamepad only, GamePad screen turned off
-./bin/wup-desktop --help              # all options
+./build-linux/wup-desktop               # launch GUI
+./build-linux/wup-desktop --virtual     # CLI virtual monitor mode
+./build-linux/wup-desktop --doctor      # system diagnostics
+./build-linux/wup-desktop --help        # all options
+sh tests/run.sh                         # C++ unit test suite (CTest)
 ```
 
-Common combinations:
+## License
 
-```sh
-./bin/wup-desktop --virtual --audio                             # with audio (also plays on the PC)
-./bin/wup-desktop --virtual --audio-sink --audio-sink-default   # audio goes to the GamePad only
-./bin/wup-desktop --virtual --desktop-controls                  # with desktop controls
-./bin/wup-desktop --virtual --hw-scale                          # GPU scaling (VA-API) with CPU fallback
-```
-
-Only one instance can run at a time. If something was left behind after an abrupt shutdown:
-`./bin/wup-desktop --cleanup`.
-
-### Desktop controls (`--desktop-controls`)
-
-One GamePad key acts as a modifier (**TV** by default, which no game uses; `--desktop-key home` for HOME).
-While it is held, the other buttons do not reach the virtual gamepad:
-
-| Press | Action |
-|---|---|
-| Modifier alone | Application launcher |
-| + PLUS / MINUS | Volume up / down (repeats while held) |
-| + X | Mute |
-| + A | Play / pause |
-| + left / right | Previous / next track |
-| + R3 | Screenshot |
-| + up / down | GamePad screen brightness |
-| + ZL | Turn the GamePad screen off / on |
-
-The keys are sent through a virtual keyboard ("WUP GamePad Escritorio").
-
-## Motion in Cemu (gyroscope over DSU)
-
-In Cemu, add a **DSU** controller pointing at `127.0.0.1:26760`. Cemu fuses the accelerometer and the
-gyroscope, so both must use the same axes and follow the convention of a DualShock 4 / Switch Pro. The
-GamePad's accelerometer and gyroscope can have different axis orders, which is why they have independent maps
-(`--axis-map` for the gyro, `--accel-map` for gravity, plus `--gyro-flip` / `--accel-flip` and `--gyro-scale`).
-
-To work them out, with the program running and the GamePad connected:
-
-```sh
-./bin/wup-motion-check --apply --save-default
-```
-
-It asks you for three still poses (detected automatically) and about 12 s of gentle rotations, and saves the
-result in your configuration (`--save-default` also stores it as the project default, in `config/defaults.json`).
-Then restart `wup-desktop`. By default it only corrects the accelerometer; add `--fix-gyro` if the gyroscope is
-misaligned too. `--selftest` exercises the algorithm without a GamePad.
-
-> The target convention comes from DSU servers that are known to work with Cemu (lying flat face up = −1 g on
-> Y, top edge up = +1 g on Z, left edge up = +1 g on X). What Cemu does with that data could not be verified
-> by reading its code: check it in a game and, if some rotation comes out inverted, adjust that axis' flip in
-> the **Giroscopio** (gyroscope) tab.
-
-## Configuration
-
-- Your settings: `~/.config/wup-desktop/config.json` (saved by the GUI).
-- Defaults for a fresh install: `config/defaults.json`. Your configuration takes precedence.
-
-## Tests
-
-```sh
-sh tests/run.sh
-```
-
-Without needing a GamePad, they test the desktop-controls logic, the audio ring buffer (with a simulated
-clock drift) and the calibration algorithm. `tests/fake_gamepad.py` simulates a GamePad over UDP with realistic
-physics and is used to test the real backend and `bin/wup-motion-check` end to end.
-
-## Layout
-
-```text
-wup-desktop/
-├── backend/                  # C backend (built into build/desktop2pad)
-│   ├── desktop2pad.c         # GamePad protocol (libwupstream), video, audio & reconnect
-│   ├── inputs.c, inputs.h    # Virtual gamepad, touch & keyboard (uinput) + DSU server
-│   ├── padmap.h              # Stick, touch and sensor normalization
-│   ├── audiopipe.h           # Audio ring buffer paced at 800.8 samples/frame
-│   └── desktop.h             # Desktop-controls logic
-├── wup_desktop/              # Python package
-│   ├── cli.py                # Launcher: KDE portal capture + GStreamer & backend management
-│   ├── gui.py                # Graphical interface (PySide6)
-│   ├── core.py               # Configuration, argument builder & telemetry parser
-│   ├── clean.py              # krfb / virtual audio sink lifecycle & single-instance lock
-│   └── motion_check.py       # Motion calibration over DSU
-├── bin/                      # Executable entrypoints (wup-desktop, wup-desktop-gui, wup-motion-check)
-├── config/                   # defaults.json and udev rule (99-wup-uinput.rules)
-├── tests/                    # Automated tests and UDP GamePad simulator (fake_gamepad.py)
-└── build.sh                  # Builds build/desktop2pad and installs the desktop menu entry
-```
-
-## Troubleshooting
-
-- **"Opcion desconocida" (unknown option) at startup:** the binary is from an older version. Run `sh build.sh`.
-- **The virtual gamepad is not created:** the udev rule or the `uinput` module is missing (see Installation).
-- **The GamePad is not found:** open WUP Stream on the console and check that both are on the same network.
-- **Cemu thinks the GamePad is looking at the floor:** run `wup-motion-check.py` (see above).
-
-## Credits and license
-
-- Based on **[wup-stream](https://github.com/ravensclawx/wup-stream)** by ravensclawx (GPL-3.0-or-later).
-  `libwupstream` links x264 (GPL-2.0-or-later) with a GamePad patch.
-- Part of the code was written with the help of AI assistants (Gemini and Claude).
-
-Copyright (C) 2026 simonn22. Licensed under **GPL-3.0-or-later**: see [LICENSE](LICENSE).
-Because the program links `libwupstream` (and with it x264), any modified version you distribute must also be
-published under a compatible GPL license, with its source code. That is why this repository ships no binaries:
-build it with `build.sh`.
+Copyright (C) 2026 simonn22. **GPL-3.0-or-later** ([LICENSE](LICENSE)).
+Links `libwupstream` (GPL-3.0-or-later) and patched `x264` (GPL-2.0-or-later); every release ships `complete-source.tar.gz` with full corresponding source code.

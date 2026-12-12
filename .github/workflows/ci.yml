@@ -5,20 +5,121 @@ on:
   push:
   pull_request:
 
+env:
+  WUP_HOMEBREW_REF: 5252e7d0ba365ae93d19746c66f27902ba5fbd1c
+
 jobs:
-  build-and-test:
-    runs-on: ubuntu-latest
+  linux:
+    name: Linux (C++20 / Qt 6)
+    runs-on: ubuntu-24.04
     steps:
-      - name: Descargar el codigo
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Instalar dependencias de compilacion
-        run: sudo apt-get update && sudo apt-get install -y build-essential nasm git python3
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build pkg-config nasm git python3 \
+            qt6-base-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
-      # build.sh clona wup-stream en ../wup-stream (version fijada), compila libwupstream (con x264)
-      # y despues desktop2pad. Tarda un par de minutos por x264.
-      - name: Compilar (wup-stream + desktop2pad)
-        run: sh build.sh
+      - name: Build libwupstream (with patched x264)
+        run: |
+          git clone https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git -C .deps/wup-homebrew checkout -q "$WUP_HOMEBREW_REF"
+          (cd .deps/wup-homebrew/libwupstream && sh build.sh)
 
-      - name: Pruebas (no necesitan GamePad)
-        run: sh tests/run.sh
+      - name: Configure and build WUP Desktop
+        run: |
+          cmake --preset linux-release
+          cmake --build build-linux
+
+      - name: Run unit tests (CTest)
+        run: ctest --test-dir build-linux --output-on-failure
+
+      - name: Verify GUI i18n coverage
+        run: |
+          python3 - <<'PY'
+          import re, pathlib, sys
+          i18n_src = pathlib.Path("src/gui/i18n.cpp").read_text()
+          missing = []
+          for p in sorted(pathlib.Path("src/gui").glob("*.cpp")):
+              if p.name == "i18n.cpp": continue
+              txt = p.read_text()
+              for m in re.finditer(r'i18n::tr\(\s*((?:"(?:[^"\\]|\\.)*"\s*)+)\)', txt):
+                  lit = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', m.group(1)))
+                  if lit not in i18n_src:
+                      missing.append((p.name, lit))
+          if missing:
+              for fn, k in missing:
+                  print(f"Missing i18n key in {fn}: {k!r}", file=sys.stderr)
+              sys.exit(1)
+          print("All GUI i18n keys verified.")
+          PY
+
+      - name: Build and run unit tests with ASan + UBSan
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DWUP_BUILD_PLATFORM=ON -DWUP_BUILD_GUI=OFF -DWUP_BUILD_TESTS=ON \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-asan --target test_wup_core test_linux_desktop
+          ctest --test-dir build-asan --output-on-failure
+
+      - name: Protocol v3 end-to-end smoke test (fake_gamepad)
+        run: |
+          python3 - <<'PY'
+          import subprocess, time
+          fake = subprocess.Popen(
+              ["python3", "tests/fake_gamepad.py", "--t-end", "6"],
+              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+          )
+          pad = subprocess.Popen(
+              ["./build-linux/wup-desktop", "--gamepad-only", "--no-input", "--no-reconnect"],
+              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+          )
+          time.sleep(3)
+          pad.terminate()
+          out_pad, _ = pad.communicate(timeout=5)
+          fake.wait(timeout=5)
+          print(out_pad)
+          assert "S connected" in out_pad, "wup-desktop did not connect"
+          assert "S calibrated" in out_pad, "wup-desktop did not calibrate"
+          assert "S closed" in out_pad, "wup-desktop did not close cleanly"
+          PY
+
+  windows:
+    name: Windows x64 (MSYS2 UCRT64 / C++20 / Qt 6)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64 toolchain and Qt 6
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git make mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-qt6-base
+
+      - name: Build libwupstream (Windows UCRT64 + patched x264)
+        run: |
+          git clone https://github.com/ravensclawx/wup-homebrew .deps/wup-homebrew
+          git -C .deps/wup-homebrew checkout -q "$WUP_HOMEBREW_REF"
+          (cd .deps/wup-homebrew/libwupstream && sh build.sh)
+
+      - name: Configure and build WUP Desktop (Windows)
+        run: |
+          cmake --preset windows-mingw-release
+          cmake --build build-windows
+
+      - name: Run unit tests (CTest)
+        run: ctest --test-dir build-windows --output-on-failure
